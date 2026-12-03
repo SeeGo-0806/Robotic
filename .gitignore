@@ -1,0 +1,91 @@
+# ==============================================================================
+# Robotic Arm Project .gitignore
+# 核心原则：代码、配置、标定参数、文档进 Git；大体积数据集、模型权重、缓存不进 Git
+# ==============================================================================
+
+# 1. 大体积数据与模型目录（保留 .gitkeep 维持目录结构）
+01_data_collection/raw/*
+!01_data_collection/raw/.gitkeep
+
+01_data_collection/processed/*
+!01_data_collection/processed/.gitkeep
+
+02_model_training/checkpoints/*
+!02_model_training/checkpoints/.gitkeep
+
+02_model_training/logs/*
+!02_model_training/logs/.gitkeep
+
+03_inference_deploy/models/*
+!03_inference_deploy/models/.gitkeep
+
+# 2. 防止误提交的常见大数据 / 视频 / 采集包格式
+*.hdf5
+*.h5
+*.bag
+*.mcap
+*.db3
+*.parquet
+*.arrow
+*.tfrecord
+*.lmdb
+*.npy
+*.npz
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.flv
+*.wav
+*.zip
+*.rar
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+
+# 3. 防止误提交的模型权重文件
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.engine
+*.trt
+*.tflite
+*.bin
+*.pkl
+*.pickle
+*.pb
+*.weights
+
+# 4. Python / 虚拟环境 / 实验追踪缓存
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.conda/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+wandb/
+runs/
+lightning_logs/
+tensorboard/
+*.log
+
+# 5. Windows / 编辑器系统文件
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+desktop.ini
+$RECYCLE.BIN/
+~$*
+*.tmp
+*.bak
+.DS_Store
+.vscode/
+.idea/
