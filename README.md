@@ -26,7 +26,8 @@ C:\Robotic\
 │   └── manuals/                 # 硬件手册、接线图、串口说明
 └── docs/                        # 文档与实验追踪                               [Git 跟踪]
     ├── experiment_log.md        # 采集-训练-部署对应关系实验记录表
-    └── git_workflow.md          # GitHub 关联与日常更新/备份命令速查
+    ├── git_workflow.md          # GitHub 关联与日常更新/备份命令速查
+    └── quickstart_dual_arm.md   # 双臂 (Alicia-D + Alicia-M) 与 D405 官方示例速查
 ```
 
 ## 命名规范建议（避免后期变乱）

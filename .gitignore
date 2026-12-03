@@ -59,7 +59,8 @@
 *.pb
 *.weights
 
-# 4. Python / 虚拟环境 / 实验追踪缓存
+# 4. Python / 虚拟环境 / 第三方官方 SDK 源码 / 实验追踪缓存
+sdk/
 __pycache__/
 *.py[cod]
 *$py.class

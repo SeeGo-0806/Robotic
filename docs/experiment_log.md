@@ -12,7 +12,16 @@
 
 ## 硬件环境备忘
 
-- **上位机软件**：Synria Desk
-- **相机**：Intel RealSense（查看工具：桌面 `RealSense.Viewer.exe`）
+- **上位机软件**：Synria Desk（运行 Python SDK 前需先关闭，避免串口被占用）
+- **示教臂（Leader）**：Alicia-D 示教臂 [强力版]
+  - 串口：`COM7` | 序列号：`ADLX-261027-9J388F` | 固件：`6.1.2` | 硬件：`1.1.0`
+  - SDK：`alicia_d_sdk`（源码：`C:\Robotic\sdk\Alicia-D-SDK`）
+- **操作臂（Follower）**：Alicia-M 操作臂
+  - 串口：`COM9` | 序列号：`AMFS-261019-48W6ML` | 固件：`1.0.8` | 硬件：`1.0.2`（对应 URDF `v1_2`）
+  - 夹爪：`标准版` | 当前控制模式：`MIT`
+  - SDK：`alicia_m_sdk`（源码：`C:\Robotic\sdk\Alicia-M-SDK`）
+- **相机**：Intel RealSense D405（序列号 `261922276712`，固件 `5.17.0.10`；查看工具：桌面 `RealSense.Viewer.exe`，Python 库：`pyrealsense2` + `opencv-python`；使用 Python 取流前需关闭 `RealSense.Viewer`）
 - **串口驱动**：WCH CH341 / CH343（驱动目录：`C:\WCH.CN`）
+- **Python 环境**：Miniconda3（`C:\AGY\Miniconda3`），环境名 `msdk`（Python 3.11）
+- **硬件配置文件**：`01_data_collection/configs/hardware_dual_arm.yaml`
 - **注意事项**：每次更换相机位置或机械臂底座后，记得重新做标定并更新 `hardware/calibration/`。

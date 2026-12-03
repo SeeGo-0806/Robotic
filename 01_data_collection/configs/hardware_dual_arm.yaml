@@ -1,0 +1,48 @@
+# Synria 双臂 + Intel RealSense D405 本地硬件规格配置
+# 根据 Synria Desk 设备详情整理（请确保运行 Python SDK 前已关闭 Synria Desk 释放串口）
+
+environment:
+  conda_root: "C:/AGY/Miniconda3"
+  conda_env: "msdk"
+  python_version: "3.11"
+  sdk_paths:
+    alicia_d_sdk: "C:/Robotic/sdk/Alicia-D-SDK"
+    alicia_m_sdk: "C:/Robotic/sdk/Alicia-M-SDK"
+
+leader_arm:
+  name: "Alicia-D 示教臂 [强力版]"
+  role: "leader"
+  sdk: "alicia_d_sdk"
+  port: "COM7"
+  serial_number: "ADLX-261027-9J388F"
+  firmware_version: "6.1.2"
+  hardware_version: "1.1.0"
+  notes: "序列号 ADLX 开头，SDK 自动识别为 leader 示教臂"
+
+follower_arm:
+  name: "Alicia-M 操作臂"
+  role: "follower"
+  sdk: "alicia_m_sdk"
+  port: "COM9"
+  serial_number: "AMFS-261019-48W6ML"
+  firmware_version: "1.0.8"
+  hardware_version: "1.0.2"
+  urdf_version: "v1_2"        # 硬件版本 102 (>=102) 对应 synriard v1_2（也可传 auto）
+  gripper_type: "standard"    # 夹爪类型：标准版
+  control_mode: "mit"         # 当前固件控制模式：MIT
+
+camera:
+  model: "Intel RealSense D405"
+  serial_number: "261922276712"
+  firmware_version: "5.17.0.10"
+  sdk: "pyrealsense2"
+
+teleoperation:
+  script: "C:/Robotic/sdk/Alicia-M-SDK/examples/14_demo_teleop_mapped.py"
+  recommended_args:
+    mode: "mit"
+    leader_port: "COM7"
+    follower_port: "COM9"
+    follower_version: "v1_2"
+    frequency_hz: 100.0
+    speed: 200.0
