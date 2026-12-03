@@ -25,6 +25,7 @@ C:\Robotic\
 │   ├── urdf/                    # 机械臂 URDF / 运动学配置
 │   └── manuals/                 # 硬件手册、接线图、串口说明
 └── docs/                        # 文档与实验追踪                               [Git 跟踪]
+    ├── windows_lab_setup_sop.md # 实验室 Windows 环境安装与脱离上位机操作 SOP
     ├── experiment_log.md        # 采集-训练-部署对应关系实验记录表
     ├── git_workflow.md          # GitHub 关联与日常更新/备份命令速查
     └── quickstart_dual_arm.md   # 双臂 (Alicia-D + Alicia-M) 与 D405 官方示例速查
