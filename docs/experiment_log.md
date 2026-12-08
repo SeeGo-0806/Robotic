@@ -7,6 +7,8 @@
 | 编号 | 日期 | 任务名称 | 原始数据目录 (`01_data_collection/raw/`) | 采集条数 | 训练配置 (`02_model_training/configs/`) | 权重目录 (`02_model_training/checkpoints/`) | 真机成功率 / 现象备注 |
 | :--- | :--- | :--- | :--- | ---: | :--- | :--- | :--- |
 | EXP-001 | 2026-12-03 | 示例：抓取方块 (`pick_cube`) | `20261203_pick_cube_v1` | 50 | `act_pick_cube_v1.yaml` | `pick_cube_act_20261203_v1` | 待测试 |
+| EXP-002 | 2026-12-08 | 真机原厂 SDK 8 步基础控制 (`01_native_sdk_guide.py`) | —（无采数） | — | — | — | 真机实测 100% 成功（连接/MIT增益初始化/关节移动/FK/IK下探/夹爪开合/安全回零均正常）；下一步：真机联调自研上位机 `launch_studio.py` |
+| EXP-003 | 2026-12-08 | 底层 MIT V5.0 真机动力学辨识 (SysID) + 8 档贝叶斯自动寻优 (`run_mit_sysid_and_tune.py`) | —（标定落盘至 `hardware/calibration/dynamics_sysid.yaml` 与 `03_inference_deploy/configs/safety_limits.yaml`） | — | `dynamics_sysid.yaml` (`with_d405_tactile`) | `safety_limits.yaml` (`mit_speed_table`) | 15s 傅里叶 SysID 实测真实重力比例 `1.446× URDF`、静摩擦 `fc=[2.11, 0.78, 1.43, 0.35, 0.20, 0.13] N·m`（残差从 `0.833→0.383 N·m`，J2 $R^2=0.943$）；叠加无源全前馈 + Matérn-5/2 GP-BO 后 8 档全段得分：`11-15: 92.1 / 16-20: 92.5 / 21-25: 92.3 / 26-30: 91.5 / 31-35: 91.2 / 36-40: 90.8 / 41-45: 90.6 / 46-50: 89.9`，夹爪开合 Z 下坠全段 `0.00–0.12 mm` |
 
 ---
 

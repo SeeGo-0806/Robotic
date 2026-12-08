@@ -1,0 +1,357 @@
+robot_model: Alicia_M_v1_2_follower
+joints:
+  names:
+  - joint1
+  - joint2
+  - joint3
+  - joint4
+  - joint5
+  - joint6
+  hard_min_deg:
+  - -157.4
+  - -179.9
+  - -179.9
+  - -159.9
+  - -90.0
+  - -159.9
+  hard_max_deg:
+  - 157.4
+  - 0.0
+  - 0.0
+  - 159.9
+  - 90.0
+  - 159.9
+  soft_min_deg:
+  - -150.0
+  - -172.0
+  - -172.0
+  - -152.0
+  - -85.0
+  - -152.0
+  soft_max_deg:
+  - 150.0
+  - 0.0
+  - 0.0
+  - 152.0
+  - 85.0
+  - 152.0
+  warning_margin_deg: 6.0
+workspace_fence:
+  x_min_m: -0.42
+  x_max_m: 0.54
+  y_min_m: -0.46
+  y_max_m: 0.46
+  z_max_m: 0.68
+  max_reach_m: 0.56
+  grasp_center_z_min_m: 0.015
+  fingertip_z_min_m: 0.002
+  wrist_link_z_min_m: 0.045
+collision_monitor:
+  table_penetration_warn_m: 0.0015
+  object_penetration_warn_m: 0.004
+  table_force_warn_n: 5.0
+  contact_force_warn_n: 22.0
+  block_unsafe_commands: true
+real_robot_safety:
+  default_speed: 20.0
+  max_speed: 50.0
+  max_single_step_deg: 20.0
+  interp_step_deg: 6.0
+  mit_kp_default: 150.0
+  mit_kp_max: 200.0
+  mit_kd_default: 2.0
+  mit_kd_min: 1.0
+  mit_kp_per_joint_default:
+  - 79.7
+  - 174.7
+  - 167.4
+  - 65.9
+  - 85.6
+  - 39.5
+  - 225.8
+  mit_kd_per_joint_default:
+  - 1.25
+  - 3.0
+  - 2.8
+  - 0.93
+  - 1.97
+  - 0.84
+  - 1.63
+  mit_kp_per_joint_max:
+  - 260.0
+  - 320.0
+  - 300.0
+  - 220.0
+  - 200.0
+  - 180.0
+  - 240.0
+  mit_kd_per_joint_max:
+  - 2.8
+  - 3.0
+  - 2.8
+  - 2.2
+  - 2.0
+  - 1.8
+  - 2.5
+  mit_gravity_comp_scale: 0.92
+  mit_presets:
+    soft:
+      label: 丝滑柔顺 (Soft)
+      kp:
+      - 110.0
+      - 155.0
+      - 145.0
+      - 95.0
+      - 85.0
+      - 75.0
+      - 120.0
+      kd:
+      - 1.3
+      - 1.7
+      - 1.5
+      - 1.1
+      - 1.0
+      - 1.0
+      - 1.5
+    balanced:
+      label: 丝滑平衡 (Balanced)
+      kp:
+      - 150.0
+      - 200.0
+      - 185.0
+      - 130.0
+      - 115.0
+      - 95.0
+      - 150.0
+      kd:
+      - 1.6
+      - 2.0
+      - 1.8
+      - 1.3
+      - 1.2
+      - 1.0
+      - 1.8
+    stiff:
+      label: 高刚精准 (Stiff)
+      kp:
+      - 210.0
+      - 275.0
+      - 255.0
+      - 175.0
+      - 155.0
+      - 135.0
+      - 180.0
+      kd:
+      - 2.1
+      - 2.5
+      - 2.3
+      - 1.7
+      - 1.5
+      - 1.3
+      - 2.0
+  mit_autotune:
+    safe_center_joints_deg:
+    - 0.0
+    - -55.0
+    - -55.0
+    - 0.0
+    - -45.0
+    - 0.0
+    sweep_amp_deg: 12.0
+    max_sweep_amp_deg: 18.0
+    sweep_period_s: 2.2
+    max_torque_nm:
+    - 18.0
+    - 20.0
+    - 18.0
+    - 7.0
+    - 7.0
+    - 7.0
+    max_temp_c: 65.0
+    target_score: 90.0
+    max_outer_iters: 5
+  mit_speed_table:
+    11-15:
+      speed_min: 11
+      speed_max: 15
+      kp:
+      - 75.9
+      - 166.4
+      - 159.4
+      - 62.8
+      - 81.5
+      - 37.6
+      - 215.0
+      kd:
+      - 1.23
+      - 3.0
+      - 2.8
+      - 0.91
+      - 1.93
+      - 0.82
+      - 1.6
+      gravity_scale: 0.92
+      score: 92.1
+      calibrated: true
+    16-20:
+      speed_min: 16
+      speed_max: 20
+      kp:
+      - 79.7
+      - 174.7
+      - 167.4
+      - 65.9
+      - 85.6
+      - 39.5
+      - 225.8
+      kd:
+      - 1.25
+      - 3.0
+      - 2.8
+      - 0.93
+      - 1.97
+      - 0.84
+      - 1.63
+      gravity_scale: 0.92
+      score: 92.5
+      calibrated: true
+    21-25:
+      speed_min: 21
+      speed_max: 25
+      kp:
+      - 83.7
+      - 183.4
+      - 175.8
+      - 69.2
+      - 89.9
+      - 41.5
+      - 237.1
+      kd:
+      - 1.27
+      - 3.0
+      - 2.8
+      - 0.95
+      - 2.0
+      - 0.86
+      - 1.66
+      gravity_scale: 0.92
+      score: 92.3
+      calibrated: true
+    26-30:
+      speed_min: 26
+      speed_max: 30
+      kp:
+      - 87.9
+      - 192.6
+      - 184.6
+      - 72.7
+      - 94.4
+      - 43.6
+      - 240.0
+      kd:
+      - 1.3
+      - 3.0
+      - 2.8
+      - 0.97
+      - 2.0
+      - 0.88
+      - 1.69
+      gravity_scale: 0.92
+      score: 91.5
+      calibrated: true
+    31-35:
+      speed_min: 31
+      speed_max: 35
+      kp:
+      - 92.3
+      - 202.2
+      - 193.8
+      - 76.3
+      - 99.1
+      - 45.8
+      - 240.0
+      kd:
+      - 1.33
+      - 3.0
+      - 2.8
+      - 0.99
+      - 2.0
+      - 0.9
+      - 1.72
+      gravity_scale: 0.92
+      score: 91.2
+      calibrated: true
+    36-40:
+      speed_min: 36
+      speed_max: 40
+      kp:
+      - 96.9
+      - 212.3
+      - 203.5
+      - 80.1
+      - 104.1
+      - 48.1
+      - 240.0
+      kd:
+      - 1.36
+      - 3.0
+      - 2.8
+      - 1.01
+      - 2.0
+      - 0.92
+      - 1.75
+      gravity_scale: 0.92
+      score: 90.8
+      calibrated: true
+    41-45:
+      speed_min: 41
+      speed_max: 45
+      kp:
+      - 260.0
+      - 222.9
+      - 213.7
+      - 50.0
+      - 109.3
+      - 45.8
+      - 240.0
+      kd:
+      - 1.18
+      - 3.0
+      - 2.8
+      - 1.21
+      - 2.0
+      - 1.28
+      - 1.79
+      gravity_scale: 0.92
+      score: 90.6
+      calibrated: true
+    46-50:
+      speed_min: 46
+      speed_max: 50
+      kp:
+      - 193.3
+      - 234.0
+      - 224.4
+      - 113.8
+      - 114.8
+      - 63.3
+      - 240.0
+      kd:
+      - 1.0
+      - 3.0
+      - 2.8
+      - 0.72
+      - 2.0
+      - 0.76
+      - 1.83
+      gravity_scale: 0.92
+      score: 89.9
+      calibrated: true
+  safe_park_joints_deg:
+  - 0.0
+  - -25.0
+  - -25.0
+  - 0.0
+  - -30.0
+  - 0.0
+  gripper_hold_warn_sec: 30.0

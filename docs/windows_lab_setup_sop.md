@@ -18,7 +18,7 @@
 
 ## 二、Windows 部署前必须遵守的 4 条铁律
 
-1. **纯英文、无空格路径原则**：即使 Windows 用户名含中文（如 `C:\Users\张梦茹`），**Miniconda、代码仓库与数据集也绝不能放在中文路径下**，统一使用 `C:\AGY\Miniconda3` 和 `C:\Robotic\`，避免 Python / PyTorch / C++ 运动学库报错。
+1. **纯英文、无空格路径原则**：即使 Windows 用户名含中文（如 `C:\User`），**Miniconda、代码仓库与数据集也绝不能放在中文路径下**，统一使用 `C:\AGY\Miniconda3` 和 `C:\Robotic\`，避免 Python / PyTorch / C++ 运动学库报错。
 2. **设备独占原则**：
    - 运行任何 Python 机械臂脚本前，必须**彻底关闭 `Synria Desk`**（否则串口被占）。
    - 运行任何 Python 相机脚本前，必须**关闭 `RealSense Viewer`**（否则报 `Device or resource busy`）。

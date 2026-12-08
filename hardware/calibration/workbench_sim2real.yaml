@@ -1,0 +1,105 @@
+frame:
+  origin: base_link
+  units: meters
+workbench:
+  table_z_offset_m: -0.0104
+  table_size_xy:
+  - 1.1
+  - 0.9
+  table_center_xy:
+  - 0.22
+  - 0.0
+work_zone:
+  x_min: 0.12
+  x_max: 0.48
+  y_min: -0.24
+  y_max: 0.24
+  grid_step_m: 0.05
+calibration_anchors:
+  P1_front_right:
+  - 0.15
+  - -0.2
+  - 0.0
+  P2_far_right:
+  - 0.45
+  - -0.2
+  - 0.0
+  P3_far_left:
+  - 0.45
+  - 0.2
+  - 0.0
+  P4_front_left:
+  - 0.15
+  - 0.2
+  - 0.0
+wrist_camera:
+  model: Intel RealSense D405
+  mount_link: link6
+  calibrated: false
+  calibration_method: bracket_estimate
+  calibration_rmse_mm: 0.0
+  pos_in_link6_m:
+  - -0.055
+  - 0.0
+  - 0.075
+  T_link6_cam_cv:
+  - - 0.0
+    - 0.96
+    - 0.28
+    - -0.055
+  - - -1.0
+    - 0.0
+    - 0.0
+    - 0.0
+  - - 0.0
+    - -0.28
+    - 0.96
+    - 0.075
+  - - 0.0
+    - 0.0
+    - 0.0
+    - 1.0
+end_effector:
+  grasp_center_in_link6_m:
+  - 0.0
+  - 0.0
+  - 0.122
+  finger_pad_thickness_mm: 2.4
+  fk_verified: true
+  fk_max_pos_diff_mm: 0.0
+active_workspace: default_mat
+workspaces:
+  default_mat:
+    label: 默认主作业垫 (Default)
+    x_min: 0.12
+    x_max: 0.48
+    y_min: -0.24
+    y_max: 0.24
+    z_table_m: 0.0112
+    z_clearance_m: 0.015
+    source: default
+    aruco_id: null
+    scan_joints_deg:
+    - 0.0
+    - -75.0
+    - -65.0
+    - 0.0
+    - -40.0
+    - 0.0
+  zone_2_123733:
+    label: test1
+    x_min: 0.2475
+    x_max: 0.4551
+    y_min: -0.1344
+    y_max: 0.1475
+    z_table_m: -0.0104
+    z_clearance_m: 0.015
+    source: manual_box
+    aruco_id: null
+    scan_joints_deg:
+    - -0.0
+    - -65.8
+    - -55.7
+    - 0.0
+    - -53.7
+    - -4.2
