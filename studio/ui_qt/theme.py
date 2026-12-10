@@ -149,4 +149,36 @@ QStatusBar {
     color: #8b949e;
     border-top: 1px solid #30363d;
 }
+QWidget#leftNavRail {
+    background-color: #161b22;
+    border-right: 1px solid #30363d;
+}
+QPushButton#navBtn {
+    background-color: transparent;
+    color: #8b949e;
+    border: none;
+    border-left: 3px solid transparent;
+    border-radius: 0px;
+    padding: 11px 10px;
+    text-align: left;
+    font-size: 13px;
+    font-weight: 600;
+}
+QPushButton#navBtn:hover {
+    background-color: #21262d;
+    color: #e6edf3;
+}
+QPushButton#navBtn:checked {
+    background-color: #1c2433;
+    color: #58a6ff;
+    border-left: 3px solid #58a6ff;
+}
+QFrame#homeCard {
+    background-color: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 10px;
+}
+QFrame#homeCard:hover {
+    border-color: #58a6ff;
+}
 """

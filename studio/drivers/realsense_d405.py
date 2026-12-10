@@ -27,6 +27,7 @@ class CameraIntrinsics:
     fy: float
     cx: float
     cy: float
+    coeffs: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0, 0.0)
 
     def to_matrix(self) -> np.ndarray:
         return np.array(
@@ -37,6 +38,17 @@ class CameraIntrinsics:
             ],
             dtype=np.float64,
         )
+
+    def to_plugin_dict(self) -> dict:
+        return {
+            "width": int(self.width),
+            "height": int(self.height),
+            "fx": float(self.fx),
+            "fy": float(self.fy),
+            "cx": float(self.cx),
+            "cy": float(self.cy),
+            "coeffs": [float(c) for c in self.coeffs],
+        }
 
 
 @dataclass
@@ -276,6 +288,7 @@ class RealSenseD405Worker:
                 fy=float(intr_rs.fy),
                 cx=float(intr_rs.ppx),
                 cy=float(intr_rs.ppy),
+                coeffs=tuple(float(c) for c in getattr(intr_rs, "coeffs", (0.0, 0.0, 0.0, 0.0, 0.0))),
             )
 
             align = rs.align(rs.stream.color)

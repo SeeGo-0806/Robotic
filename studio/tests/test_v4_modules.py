@@ -122,14 +122,16 @@ def test_hand_eye_solver_and_charuco_png() -> None:
 
     ok_s, T_est, rmse_mm, smsg = he.solve(save_yaml=False)
     assert ok_s and T_est is not None
+    assert len(he.last_comparison) == 4, f"应返回 4 种算法对比: {he.last_comparison}"
     pos_err_mm = float(np.linalg.norm(T_est[:3, 3] - T_true_l6_cam[:3, 3]) * 1000.0)
     assert pos_err_mm < 0.5 and rmse_mm < 0.5
-    print(f"  {smsg} (真值误差 {pos_err_mm:.4f} mm)")
+    print(f"  {smsg.splitlines()[0]} (真值误差 {pos_err_mm:.4f} mm)")
 
     with tempfile.TemporaryDirectory() as td:
-        p = generate_charuco_board_png(Path(td) / "test_charuco.png")
+        p = generate_charuco_board_png(Path(td) / "test_charuco.png", also_save_pdf=True)
         assert p.exists() and p.stat().st_size > 5000
-    print("  ✓ PASS ChArUco A4 标定板 PNG 生成正常")
+        assert p.with_suffix(".pdf").exists() and p.with_suffix(".pdf").stat().st_size > 5000
+    print("  ✓ PASS 300 DPI ChArUco A4 标定板 PNG + PDF 生成正常")
 
 
 def test_mit_autotuner_and_smoothness_benchmark() -> None:
@@ -239,7 +241,14 @@ def test_qt_v4_window_keyboard_and_full_replay() -> None:
     win = AliciaStudioV4Window(launch_viewer=False, enable_d405_sim=False)
     app.processEvents()
 
-    # 1. 验证高级弹窗可正常创建、压触 60 点与波形渲染正常
+    # 0. 验证 V5.1 单窗口默认停在轻量主页（未提前拉起 MuJoCo 空转）且 4 页无报错切换
+    assert win.page_stack.currentIndex() == 0 and not win._sim_started
+    for p_idx in (3, 2, 1, 0):
+        win._switch_page(p_idx)
+        app.processEvents()
+    assert win._sim_started is True
+
+    # 1. 验证内嵌高级标定面板、压触 60 点与 8Hz 节流波形渲染正常
     win.tactile_widget.update_from_real_60pt(np.full(60, 80.0, dtype=np.float32), np.zeros(60, dtype=np.float32))
     win.adv_dialog.telemetry_widget.push_sample(
         [0, -55, -55, 0, -45, 0], [0, -54, -55, 0, -45, 0], [1.2, 5.5, 3.1, 0.4, 0.3, 0.1], [34.0] * 6
@@ -527,6 +536,70 @@ def test_bayesian_optimizer_convergence() -> None:
     print(f"  ✓ PASS GP-EI 贝叶斯寻优 7 轮内从劣质初值 {first_score:.1f} 分收敛至 {final_score:.1f} 分 (≥92)!")
 
 
+def test_opencv51_charuco_and_vision_lesson_plugins() -> None:
+    print("\n[V5.1 测试 11] OpenCV 5.1 ChArUco 回归 + D405 畸变 coeffs + 课程视觉插件挂载与异常隔离")
+    from studio.calibration.hand_eye import T_LINK6_TOOL0
+    from studio.calibration.lesson_plugin_runner import AsyncVisionPluginRunner, discover_lesson_plugins
+
+    # 11.1 构造标准合成 ChArUco 图像，验证 OpenCV 5.1.0 下 HandEyeCalibrator.detect_board_pose 不崩溃且准确检出
+    he = HandEyeCalibrator()
+    board_gray = he._board.generateImage((300, 420), marginSize=16, borderBits=1)
+    canvas = np.full((480, 640), 235, dtype=np.uint8)
+    canvas[30:450, 170:470] = board_gray
+    rgb = cv2.cvtColor(canvas, cv2.COLOR_GRAY2RGB)
+    depth_m = np.full((480, 640), 0.30, dtype=np.float32)
+    intr = CameraIntrinsics(640, 480, 385.0, 385.0, 320.0, 240.0, coeffs=(-0.03, 0.01, 0.0, 0.0, 0.0))
+
+    ok, T_cb, vis, msg = he.detect_board_pose(rgb, intr)
+    assert ok and T_cb is not None and vis.shape == rgb.shape, f"OpenCV 5.1 ChArUco 检测失败: {msg}"
+    print(f"  ✓ PASS OpenCV 5.1 ChArUco 检出与安全绘制通过: {msg}")
+
+    # 11.2 扫描并加载 my_examples/02a, 02b, 02c 课程插件 + 验证 02c 采样接口
+    metas = discover_lesson_plugins()
+    stems = [m.module_stem for m in metas]
+    assert "02a_d405_intrinsics_depth" in stems and "02b_fiducial_tags_pnp" in stems and "02c_hand_eye_calibration" in stems, stems
+    print(f"  ✓ PASS 自动发现课程插件 ({len(stems)} 个): {stems}")
+
+    runner = AsyncVisionPluginRunner()
+    robot_st = {
+        "T_base_link6": np.eye(4, dtype=np.float64),
+        "T_base_tool0": T_LINK6_TOOL0.copy(),
+        "joints_deg": [0.0, -55.0, -55.0, 0.0, -45.0, 0.0],
+    }
+    intr_d = intr.to_plugin_dict()
+    try:
+        for meta in metas:
+            ok_l, lmsg = runner.load(meta.file_path)
+            assert ok_l, lmsg
+            res = runner.process_sync(rgb, depth_m, intr_d, robot_st)
+            assert not res.error_text and res.annotated_rgb is not None, f"{meta.module_stem} 帧处理失败: {res.error_text}"
+            if meta.module_stem == "02c_hand_eye_calibration":
+                assert runner.has_capture_support()
+                ok_c, cmsg = runner.capture_sample(robot_st["T_base_link6"], robot_st["joints_deg"])
+                assert ok_c, f"02c 插件采样失败: {cmsg}"
+                print(f"  ✓ PASS 02c 挂载采样通过: {cmsg}")
+
+        # 11.3 异常隔离验证：损坏插件抛异常不能崩溃主程序
+        with tempfile.TemporaryDirectory() as td:
+            bad_py = Path(td) / "bad_plugin.py"
+            bad_py.write_text(
+                "class Bad:\n"
+                "    name = 'bad'\n"
+                "    def process_frame(self, rgb, depth_m, intr, robot_state=None):\n"
+                "        raise RuntimeError('simulated bug')\n"
+                "def create_plugin():\n"
+                "    return Bad()\n",
+                encoding="utf-8",
+            )
+            ok_b, _ = runner.load(bad_py)
+            assert ok_b
+            res_b = runner.process_sync(rgb, depth_m, intr_d, robot_st)
+            assert res_b.error_text and res_b.annotated_rgb is None
+            print("  ✓ PASS 插件帧异常隔离通过（自动捕获异常并回退原图）")
+    finally:
+        runner.stop()
+
+
 if __name__ == "__main__":
     test_safety_per_joint_mit_and_workspace_fence()
     test_kinematics_verifier_sdk_vs_mujoco()
@@ -538,6 +611,7 @@ if __name__ == "__main__":
     test_speed_band_gain_schedule_and_closed_loop_90()
     test_dynamics_sysid_recovery_and_passivity()
     test_bayesian_optimizer_convergence()
+    test_opencv51_charuco_and_vision_lesson_plugins()
     print("\n==================================================")
-    print("ALL V5.0 SYSID / GP-BO / GAIN-SCHEDULE / QT TESTS PASS!")
+    print("ALL V5.1 SINGLE-WINDOW / PLUGIN / SYSID / GP-BO TESTS PASS!")
     print("==================================================")

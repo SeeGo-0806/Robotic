@@ -5,6 +5,7 @@ telemetry_widget.py — PyQtGraph 实时 MIT 跟踪误差、关节力矩与电�
 from __future__ import annotations
 
 from collections import deque
+import time
 from typing import List, Optional, Sequence
 
 import numpy as np
@@ -23,6 +24,8 @@ class TelemetryPlotWidget(QWidget):
         self.max_points = int(max_points)
         self._idx = 0
         self._frozen_benchmark = False
+        self._last_plot_ts = 0.0
+        self._plot_interval_s = 0.125  # 8 Hz 上限重绘，彻底消除 20 Hz 拖窗卡顿
         self._t = deque(maxlen=self.max_points)
         self._err = [deque(maxlen=self.max_points) for _ in range(6)]
         self._tau = [deque(maxlen=self.max_points) for _ in range(6)]
@@ -77,6 +80,8 @@ class TelemetryPlotWidget(QWidget):
     def clear(self) -> None:
         self._idx = 0
         self._frozen_benchmark = False
+        self._last_plot_ts = 0.0
+        self._plot_interval_s = 0.125  # 8 Hz 上限重绘，彻底消除 20 Hz 拖窗卡顿
         self._t = deque(maxlen=self.max_points)
         self._err = [deque(maxlen=self.max_points) for _ in range(6)]
         self._tau = [deque(maxlen=self.max_points) for _ in range(6)]
@@ -143,7 +148,10 @@ class TelemetryPlotWidget(QWidget):
 
         temp_s = f"{max_c:.1f} °C" if max_c > 1.0 else "-- °C"
         self.readout_lbl.setText(f"最大跟踪误差: {max_e:.2f}° | 最大力矩: {max_t:.2f} N·m | 最高温度: {temp_s}")
-        self._refresh_plots()
+        now = time.perf_counter()
+        if self.isVisible() and (now - self._last_plot_ts) >= self._plot_interval_s:
+            self._last_plot_ts = now
+            self._refresh_plots()
 
     def _refresh_plots(self) -> None:
         x = np.asarray(self._t, dtype=np.float64)

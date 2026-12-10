@@ -67,7 +67,7 @@ end_effector:
   finger_pad_thickness_mm: 2.4
   fk_verified: true
   fk_max_pos_diff_mm: 0.0
-active_workspace: default_mat
+active_workspace: scan_plane_40_-4
 workspaces:
   default_mat:
     label: 默认主作业垫 (Default)
@@ -103,3 +103,71 @@ workspaces:
     - 0.0
     - -53.7
     - -4.2
+  scan_plane_34_-2:
+    label: 巡检发现台面 (+34,-2cm, Z=+3mm)
+    x_min: 0.2158
+    x_max: 0.4562
+    y_min: -0.1729
+    y_max: 0.1319
+    z_table_m: 0.0034
+    z_clearance_m: 0.015
+    source: plane_scan
+    aruco_id: null
+    scan_joints_deg:
+    - -1.8
+    - -58.0
+    - -54.0
+    - -0.0
+    - -55.1
+    - -0.2
+  scan_tray_33mm:
+    label: 巡检抬高托盘区 (Z=+33mm)
+    x_min: 0.3687
+    x_max: 0.4501
+    y_min: -0.0945
+    y_max: 0.1164
+    z_table_m: 0.0325
+    z_clearance_m: 0.015
+    source: plane_scan
+    aruco_id: null
+    scan_joints_deg:
+    - -1.8
+    - -58.0
+    - -54.0
+    - -0.0
+    - -55.1
+    - -0.2
+  scan_plane_40_-4:
+    label: 巡检发现台面 (+40,-4cm, Z=+14mm)
+    x_min: 0.3044
+    x_max: 0.4985
+    y_min: -0.2278
+    y_max: 0.1562
+    z_table_m: 0.0139
+    z_clearance_m: 0.015
+    source: plane_scan
+    aruco_id: null
+    scan_joints_deg:
+    - -1.0
+    - -51.9
+    - -67.7
+    - -0.4
+    - -55.0
+    - -0.0
+  scan_tray_44mm:
+    label: 巡检抬高托盘区 (Z=+44mm)
+    x_min: 0.3766
+    x_max: 0.4768
+    y_min: -0.1538
+    y_max: 0.0471
+    z_table_m: 0.0437
+    z_clearance_m: 0.015
+    source: plane_scan
+    aruco_id: null
+    scan_joints_deg:
+    - -1.0
+    - -51.9
+    - -67.7
+    - -0.4
+    - -55.0
+    - -0.0

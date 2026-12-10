@@ -5,6 +5,7 @@ tactile_widget.py — 零卡顿 QPainter/QImage 双指 1:1 Link7/Link8 压触热
 from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
+import time
 
 import cv2
 import numpy as np
@@ -183,6 +184,8 @@ class TactileHeatmapWidget(QWidget):
         lay.addLayout(row, 1)
 
         self._connected = False
+        self._last_contacts_empty = False
+        self._last_draw_ts = 0.0
         self.update_from_contacts([], [])
 
     def set_available_ports(self, ports: List[str]) -> None:
@@ -222,11 +225,25 @@ class TactileHeatmapWidget(QWidget):
         left_contacts: List[Tuple[float, float, float]],
         right_contacts: List[Tuple[float, float, float]],
     ) -> None:
+        is_empty = (len(left_contacts) == 0) and (len(right_contacts) == 0)
+        # 空接触态脏检测：连续无接触直接跳过高斯热力图计算与 QImage 拷贝，待机 0% CPU！
+        if is_empty and self._last_contacts_empty:
+            return
+        now = time.perf_counter()
+        if not is_empty and (now - self._last_draw_ts) < 0.095:
+            return
+        self._last_contacts_empty = is_empty
+        self._last_draw_ts = now
         frames = self.mapper.render_from_contacts(left_contacts, right_contacts)
         self.left_canvas.update_frame(frames["left"])
         self.right_canvas.update_frame(frames["right"])
 
     def update_from_real_60pt(self, left_60: np.ndarray, right_60: np.ndarray) -> None:
+        now = time.perf_counter()
+        if (now - self._last_draw_ts) < 0.095:
+            return
+        self._last_draw_ts = now
+        self._last_contacts_empty = False
         fl = self.mapper.from_real_60pt_values("left", left_60)
         fr = self.mapper.from_real_60pt_values("right", right_60)
         self.left_canvas.update_frame(fl)

@@ -27,9 +27,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -49,6 +50,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -62,6 +64,7 @@ from studio.calibration.dynamics_sysid import (
 )
 from studio.calibration.hand_eye import (
     CV_TO_MUJOCO_CAM,
+    T_LINK6_TOOL0,
     HandEyeCalibrator,
     fit_table_height_from_depth,
     generate_charuco_board_png,
@@ -72,6 +75,7 @@ from studio.calibration.hand_eye import (
     save_wrist_extrinsic_cv,
 )
 from studio.calibration.kinematics_verifier import KinematicsVerifier
+from studio.calibration.lesson_plugin_runner import AsyncVisionPluginRunner
 from studio.calibration.mit_autotuner import (
     MitAutoTuner,
     SmoothnessBenchmarkReport,
@@ -98,8 +102,16 @@ from studio.sim.sim_workers import d405_render_worker, mujoco_sim_worker, unproj
 from studio.tactile.finger_tactile import AliciaMFingerTactileMapper
 from studio.ui_qt.advanced_dialog import AdvancedSettingsDialog
 from studio.ui_qt.camera_widget import InteractiveCameraCanvas
+from studio.ui_qt.home_page import HomePageWidget
+from studio.ui_qt.lesson_page import VisionLessonPageWidget
 from studio.ui_qt.tactile_widget import TactileHeatmapWidget
 from studio.ui_qt.theme import DARK_STYLESHEET
+
+
+PAGE_HOME = 0
+PAGE_WORKBENCH = 1
+PAGE_LESSON = 2
+PAGE_CALIB = 3
 
 
 CAM_MODE_OPTIONS = [
@@ -137,9 +149,21 @@ class AliciaStudioV4Window(QMainWindow):
 
     def __init__(self, launch_viewer: bool = True, enable_d405_sim: bool = True) -> None:
         super().__init__()
-        self.setWindowTitle("Alicia-M 实验室上位机 V4.1 — 极简操控 / 数字孪生 / 可变安全工作区")
-        self.resize(1460, 900)
-        self.setMinimumSize(1160, 700)
+        self.setWindowTitle("Alicia-M 实验室上位机 V5.1 — 简约流畅单窗 / 真机与仿真 / 视觉课程插件")
+        # 高 DPI 笔记本自适应窗口尺寸（杜绝窗口拖出屏幕或半屏裁切！）
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            w_init = min(1360, max(880, avail.width() - 36))
+            h_init = min(820, max(580, avail.height() - 48))
+            self.resize(w_init, h_init)
+            self.move(
+                avail.x() + max(0, (avail.width() - w_init) // 2),
+                avail.y() + max(0, (avail.height() - h_init) // 2),
+            )
+        else:
+            self.resize(1240, 740)
+        self.setMinimumSize(860, 560)
 
         self.safety = SafetyGuard.load()
         self.ws_mgr = WorkspaceManager()
@@ -149,6 +173,7 @@ class AliciaStudioV4Window(QMainWindow):
         self.dyn_mgr = DynamicsProfileManager()
         self.sysid_runner = DynamicsSysIDRunner(self.safety, self.dyn_mgr)
         self.autotuner = MitAutoTuner(self.safety)
+        self.plugin_runner = AsyncVisionPluginRunner()
 
         # 硬件驱动
         self.real_ctrl = RealRobotController(self.safety)
@@ -207,62 +232,65 @@ class AliciaStudioV4Window(QMainWindow):
         self._sim_replay_waiting = False
         self._sim_replay_t0 = 0.0
 
-        # 独立高级/标定弹窗（平时隐藏，点击「⚙ 高级/标定」才显示）
+        self._sim_started = False
+        self._last_banner_level = ""
+        self._last_banner_text = ""
+        self._last_real_d405_ts = -1.0
+        self._last_plugin_seq = -1
+        self._last_sync_angles: Optional[List[float]] = None
+        self._last_sync_grip: float = -1.0
+
+        # 复用高级/标定组件并直接嵌入单窗「⚙ MIT/标定」页（告别浮窗遮挡与拖出屏幕）
         self.adv_dialog = AdvancedSettingsDialog(self.safety, self.T_link6_cam_cv, self)
         self.adv_dialog.refresh_sysid_status(self.real_ctrl.get_dynamics_profile())
+        self.home_page = HomePageWidget(self)
+        self.lesson_page = VisionLessonPageWidget(self)
 
         self._build_ui()
         self._bind_signals()
         self._refresh_serial_ports()
         self._refresh_workspace_ui(apply_active=True)
+        self._refresh_home_readiness()
+        self._on_rescan_lesson_plugins()
         self._highlight_selected_joint(0)
+        self._switch_page(PAGE_HOME)
 
-        self._start_sim_workers()
-        self._send_sim_cmd({"type": "cam_config", "enabled": True, "mode": "dual_rgb"})
-        self._send_sim_cmd({"type": "set_speed", "speed": float(self.speed_slider.value())})
-        self._send_sim_cmd({"type": "set_gravity_comp", "enabled": True})
-        self._send_sim_cmd({"type": "set_safety_block", "enabled": True})
-        self._apply_active_workspace_to_all(self.ws_mgr.get_active())
-
-        # 全局 Esc 急停（即使光标在输入框或高级弹窗内也能随时触发）
+        # 全局 Esc 急停（任意页面与输入框内均可立即触发）
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._on_estop)
-        QShortcut(QKeySequence(Qt.Key_Escape), self.adv_dialog, activated=self._on_estop)
 
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._on_poll_tick)
         self._poll_timer.start(50)
 
     # ==================================================================
-    # 1. 极简主界面构建
+    # 1. 简约流畅单窗口 + 左侧导航架构构建
     # ==================================================================
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
         root_lay = QVBoxLayout(central)
-        root_lay.setContentsMargins(6, 6, 6, 4)
-        root_lay.setSpacing(6)
+        root_lay.setContentsMargins(4, 4, 4, 4)
+        root_lay.setSpacing(4)
 
-        # --- 顶部极简栏：安全灯 + 工作区切换/划定 + 连接 + 高级弹窗 + 急停 ---
+        # --- 顶部紧凑安全栏（全页面共享，自动适应窄屏防裁切） ---
         top_bar = QWidget()
         top_bar.setObjectName("topSafetyBar")
         top_lay = QHBoxLayout(top_bar)
-        top_lay.setContentsMargins(8, 5, 8, 5)
-        top_lay.setSpacing(8)
+        top_lay.setContentsMargins(8, 4, 8, 4)
+        top_lay.setSpacing(6)
         self.top_bar = top_bar
 
         self.safety_lbl = QLabel("🛡 安全正常")
-        self.safety_lbl.setStyleSheet("font-weight: bold; font-size: 13px; color: #ffffff; background: transparent;")
+        self.safety_lbl.setMinimumWidth(140)
+        self.safety_lbl.setStyleSheet("font-weight: bold; font-size: 12px; color: #ffffff; background: transparent;")
         top_lay.addWidget(self.safety_lbl, 2)
 
-        ws_lbl = QLabel("安全工作区:")
-        ws_lbl.setStyleSheet("color: #ffffff; font-weight: bold; background: transparent;")
-        top_lay.addWidget(ws_lbl)
-
         self.top_ws_combo = QComboBox()
-        self.top_ws_combo.setMinimumWidth(160)
+        self.top_ws_combo.setMinimumWidth(110)
+        self.top_ws_combo.setMaximumWidth(180)
         top_lay.addWidget(self.top_ws_combo)
 
-        self.define_ws_btn = QPushButton("划定工作区 ▾")
+        self.define_ws_btn = QPushButton("划定区 ▾")
         self.define_ws_btn.setObjectName("primaryBtn")
         ws_menu = QMenu(self)
         self.act_ws_box = ws_menu.addAction("🖍 在腕部画面拖框划定")
@@ -272,11 +300,12 @@ class AliciaStudioV4Window(QMainWindow):
 
         self.conn_mode_cb = QComboBox()
         self.conn_mode_cb.addItems(["MuJoCo 仿真", "真机 SDK"])
+        self.conn_mode_cb.setMaximumWidth(110)
         top_lay.addWidget(self.conn_mode_cb)
 
         self.port_cb = QComboBox()
         self.port_cb.setEditable(True)
-        self.port_cb.setFixedWidth(78)
+        self.port_cb.setFixedWidth(72)
         self.port_cb.setCurrentText("COM9")
         top_lay.addWidget(self.port_cb)
 
@@ -284,22 +313,69 @@ class AliciaStudioV4Window(QMainWindow):
         self.connect_btn.setObjectName("primaryBtn")
         top_lay.addWidget(self.connect_btn)
 
-        self.adv_btn = QPushButton("⚙ 高级/标定")
+        self.adv_btn = QPushButton("⚙ MIT/标定")
         top_lay.addWidget(self.adv_btn)
 
-        self.estop_btn = QPushButton("🛑 急停 (Esc)")
+        self.estop_btn = QPushButton("🛑 急停")
         self.estop_btn.setObjectName("dangerBtn")
-        self.estop_btn.setFixedHeight(32)
+        self.estop_btn.setFixedHeight(28)
         top_lay.addWidget(self.estop_btn)
 
-        self._set_safety_banner("ok", "安全正常 | 软限位与工作区防撞保护自动运行中")
+        self._set_safety_banner("ok", "安全正常 | 主页待机中（按需启动仿真或真机）")
         root_lay.addWidget(top_bar)
 
-        # --- 主体左右双栏 ---
-        main_split = QSplitter(Qt.Horizontal)
-        root_lay.addWidget(main_split, 1)
+        # --- 主体：左侧极简导航栏 + 右侧多页栈 (QStackedWidget) ---
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(4)
+        root_lay.addLayout(body_row, 1)
 
-        # 左侧：双画幅视觉 + 60 点压触热力图（直观无多余标签页）
+        nav_rail = QWidget()
+        nav_rail.setObjectName("leftNavRail")
+        nav_rail.setFixedWidth(112)
+        nav_lay = QVBoxLayout(nav_rail)
+        nav_lay.setContentsMargins(0, 8, 0, 8)
+        nav_lay.setSpacing(2)
+
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        self._nav_btns: List[QPushButton] = []
+        nav_items = [
+            (PAGE_HOME, "🏠 主页"),
+            (PAGE_WORKBENCH, "🎮 控臂台"),
+            (PAGE_LESSON, "📚 视觉教程"),
+            (PAGE_CALIB, "⚙ MIT/标定"),
+        ]
+        for pid, text in nav_items:
+            b = QPushButton(text)
+            b.setObjectName("navBtn")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _c=False, idx=pid: self._switch_page(idx))
+            self._nav_group.addButton(b, pid)
+            self._nav_btns.append(b)
+            nav_lay.addWidget(b)
+
+        nav_lay.addStretch(1)
+        self.nav_mode_lbl = QLabel("待机中\n按需启动")
+        self.nav_mode_lbl.setAlignment(Qt.AlignCenter)
+        self.nav_mode_lbl.setStyleSheet("color: #8b949e; font-size: 11px; padding: 6px; background: transparent;")
+        nav_lay.addWidget(self.nav_mode_lbl)
+        body_row.addWidget(nav_rail)
+
+        # 4 页堆叠容器
+        self.page_stack = QStackedWidget()
+        body_row.addWidget(self.page_stack, 1)
+
+        # Page 0: 主页
+        self.page_stack.addWidget(self.home_page)
+
+        # Page 1: 控臂工作台（左：双画幅视觉+压触；右：单栏滚动主控）
+        workbench_page = QWidget()
+        wb_lay = QVBoxLayout(workbench_page)
+        wb_lay.setContentsMargins(0, 0, 0, 0)
+        main_split = QSplitter(Qt.Horizontal)
+        wb_lay.addWidget(main_split, 1)
+
         left_split = QSplitter(Qt.Vertical)
         main_split.addWidget(left_split)
 
@@ -324,7 +400,7 @@ class AliciaStudioV4Window(QMainWindow):
         self.cancel_roi_btn.setVisible(False)
         cam_bar.addWidget(self.cancel_roi_btn)
 
-        self.pick_info_lbl = QLabel("左键点选画面拾取 XYZ 坐标 | 双击直接移动到标记点")
+        self.pick_info_lbl = QLabel("左键点选画面拾取 XYZ | 双击直接移动")
         self.pick_info_lbl.setStyleSheet("color: #79c0ff;")
         cam_bar.addWidget(self.pick_info_lbl, 1)
         cam_lay.addLayout(cam_bar)
@@ -340,19 +416,29 @@ class AliciaStudioV4Window(QMainWindow):
 
         self.tactile_widget = TactileHeatmapWidget(self.tactile_mapper)
         left_split.addWidget(self.tactile_widget)
-        left_split.setSizes([540, 260])
+        left_split.setSizes([460, 220])
 
-        # 右侧：单一干净滚动主控面板（无多标签页干扰）
         right_inner = self._build_clean_control_panel()
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setFrameShape(QScrollArea.NoFrame)
-        sc.setMinimumWidth(440)
+        sc.setMinimumWidth(340)
         sc.setWidget(right_inner)
         main_split.addWidget(sc)
-        main_split.setSizes([940, 500])
+        main_split.setSizes([760, 400])
+        self.page_stack.addWidget(workbench_page)
 
-        self.statusBar().showMessage("V4.1 就绪 | 键盘微调已启用：1~6 选轴 + ↑/↓ 或 Q/A..Y/H 点动，[ / ] 开合夹爪，Esc 随时急停")
+        # Page 2: 视觉教程与外部插件台
+        self.page_stack.addWidget(self.lesson_page)
+
+        # Page 3: MIT 与标定页（直接内嵌 adv_dialog.tabs，全页自适应无浮窗裁切！）
+        calib_page = QWidget()
+        cp_lay = QVBoxLayout(calib_page)
+        cp_lay.setContentsMargins(2, 2, 2, 2)
+        cp_lay.addWidget(self.adv_dialog.tabs, 1)
+        self.page_stack.addWidget(calib_page)
+
+        self.statusBar().showMessage("V5.1 简约流畅版就绪 | 主页按需启动零空转，Esc 随时急停")
 
     def _build_clean_control_panel(self) -> QWidget:
         w = QWidget()
@@ -647,6 +733,22 @@ class AliciaStudioV4Window(QMainWindow):
         ad.he_clear_btn.clicked.connect(self._on_clear_hand_eye)
         ad.he_solve_btn.clicked.connect(self._on_solve_hand_eye)
 
+        # 主页与视觉教程页信号
+        self.home_page.enter_sim_requested.connect(self._on_home_enter_sim)
+        self.home_page.enter_real_requested.connect(self._on_home_enter_real)
+        self.home_page.enter_lesson_requested.connect(self._on_home_enter_lesson)
+        self.home_page.enter_mit_calib_requested.connect(lambda: self._switch_page(PAGE_CALIB))
+
+        self.lesson_page.plugin_selected.connect(self._on_lesson_plugin_selected)
+        self.lesson_page.reload_requested.connect(self._on_reload_lesson_plugin)
+        self.lesson_page.rescan_requested.connect(self._on_rescan_lesson_plugins)
+        self.lesson_page.capture_requested.connect(self._on_lesson_capture_sample)
+        self.lesson_page.undo_requested.connect(self._on_lesson_undo_sample)
+        self.lesson_page.solve_requested.connect(self._on_lesson_solve_hand_eye)
+        self.lesson_page.jog_joint_requested.connect(self._on_lesson_jog_joint_delta)
+        self.lesson_page.preset_pose_requested.connect(self._on_lesson_preset_pose)
+        self.lesson_page.gen_boards_requested.connect(self._on_generate_charuco_png)
+
         # 跨线程安全信号
         self.sig_real_traj_done.connect(self._on_real_replay_step_finished)
         self.sig_band_calib_progress.connect(self._handle_band_calib_progress)
@@ -828,6 +930,62 @@ class AliciaStudioV4Window(QMainWindow):
             except queue.Full:
                 pass
 
+    def _ensure_sim_started(self) -> None:
+        """按需启动 MuJoCo 物理仿真与虚拟 D405 渲染进程（停在主页时 0% 占空）。"""
+        if self._sim_started or self._closing:
+            return
+        self._sim_started = True
+        self._start_sim_workers()
+        self._send_sim_cmd({"type": "cam_config", "enabled": True, "mode": "dual_rgb"})
+        self._send_sim_cmd({"type": "set_speed", "speed": float(self.speed_slider.value())})
+        self._send_sim_cmd({"type": "set_gravity_comp", "enabled": True})
+        self._send_sim_cmd({"type": "set_safety_block", "enabled": True})
+        self._apply_active_workspace_to_all(self.ws_mgr.get_active())
+        if not self.is_real_mode:
+            self.nav_mode_lbl.setText("仿真运行中")
+            self.nav_mode_lbl.setStyleSheet("color: #58a6ff; font-size: 11px; font-weight: bold; padding: 6px; background: transparent;")
+
+    def _switch_page(self, page_idx: int) -> None:
+        self.page_stack.setCurrentIndex(int(page_idx))
+        btn = self._nav_group.button(int(page_idx))
+        if btn is not None:
+            btn.setChecked(True)
+        # 仅在进入控臂台或视觉教程页（且非真机模式）时按需拉起 MuJoCo 仿真
+        if page_idx in (PAGE_WORKBENCH, PAGE_LESSON) and not self.is_real_mode:
+            self._ensure_sim_started()
+        if page_idx == PAGE_HOME:
+            self._refresh_home_readiness()
+
+    def _refresh_home_readiness(self) -> None:
+        prof = self.real_ctrl.get_dynamics_profile()
+        n_cal = sum(1 for v in self.safety.mit_speed_table.values() if v.get("calibrated", False))
+        n_tot = len(self.safety.mit_speed_table)
+        if prof is not None and getattr(prof, "calibrated", False):
+            txt = (
+                f"✓ 底层控制就绪 | 动力学档案 [{prof.profile_id}] 已激活 (重力 {prof.gravity_scale_per_joint[0]:.2f}×URDF, 静摩擦前馈已开启) "
+                f"| MIT 速度表已校准 {n_cal}/{n_tot} 档 | 视觉插件目录 {len(self.plugin_runner.scan())} 个"
+            )
+            self.home_page.update_readiness(txt, ok=True)
+        else:
+            txt = f"⚠ 尚未完成真机动力学辨识 | MIT 速度表已校准 {n_cal}/{n_tot} 档（可在「⚙ MIT/标定」一键跑 15s SysID）"
+            self.home_page.update_readiness(txt, ok=False)
+
+    def _on_home_enter_sim(self) -> None:
+        self._ensure_sim_started()
+        self._switch_page(PAGE_WORKBENCH)
+
+    def _on_home_enter_real(self, port: str) -> None:
+        self.port_cb.setCurrentText(port)
+        self.conn_mode_cb.setCurrentIndex(1)
+        self._on_switch_connection()
+        if self.is_real_mode:
+            self._switch_page(PAGE_WORKBENCH)
+
+    def _on_home_enter_lesson(self) -> None:
+        if not self.is_real_mode:
+            self._ensure_sim_started()
+        self._switch_page(PAGE_LESSON)
+
     def _refresh_serial_ports(self) -> None:
         ports = [p["device"] for p in list_serial_ports()]
         cur = self.port_cb.currentText() or "COM9"
@@ -840,25 +998,111 @@ class AliciaStudioV4Window(QMainWindow):
         self.port_cb.setCurrentText(cur)
         self.port_cb.blockSignals(False)
         self.tactile_widget.set_available_ports(ports)
+        self.home_page.set_ports(ports)
 
     def _set_safety_banner(self, level: str, summary: str) -> None:
-        if level == "danger":
-            bg, pre = "#b60205", "🚨 "
-        elif level == "warn":
-            bg, pre = "#9e6a03", "⚠ "
-        else:
-            bg, pre = "#1f883d", "🛡 "
-        self.top_bar.setStyleSheet(f"QWidget#topSafetyBar {{ background-color: {bg}; border-radius: 6px; }}")
-        self.safety_lbl.setText(pre + summary)
+        # 消除 20 Hz 重复 setStyleSheet() 导致的整树 CSS 重排卡顿！仅状态变化时刷新
+        if level != self._last_banner_level:
+            self._last_banner_level = level
+            if level == "danger":
+                bg = "#b60205"
+            elif level == "warn":
+                bg = "#9e6a03"
+            else:
+                bg = "#1f883d"
+            self.top_bar.setStyleSheet(f"QWidget#topSafetyBar {{ background-color: {bg}; border-radius: 6px; }}")
+        pre = "🚨 " if level == "danger" else ("⚠ " if level == "warn" else "🛡 ")
+        full_txt = pre + summary
+        if full_txt != self._last_banner_text:
+            self._last_banner_text = full_txt
+            self.safety_lbl.setText(full_txt)
 
     def _override_safety_banner(self, level: str, summary: str, duration_s: float = 3.0) -> None:
         self._ui_alert_override = (time.perf_counter() + duration_s, {"level": level, "summary": summary})
         self._set_safety_banner(level, summary)
 
     def _on_open_advanced_dialog(self) -> None:
-        self.adv_dialog.show()
-        self.adv_dialog.raise_()
-        self.adv_dialog.activateWindow()
+        self._switch_page(PAGE_CALIB)
+
+    def _current_robot_state_for_plugin(self) -> Dict[str, Any]:
+        self._current_T_base_cam_cv()
+        T_l6 = self.latest_link6_T.copy()
+        T_tool0 = T_l6 @ T_LINK6_TOOL0
+        return {
+            "T_base_link6": T_l6,
+            "T_base_tool0": T_tool0,
+            "joints_deg": list(self.latest_angles_deg),
+        }
+
+    # ==================================================================
+    # 4.5 视觉课程插件控制回调（热重载 / 采样 / 同屏摆姿）
+    # ==================================================================
+    def _on_rescan_lesson_plugins(self) -> None:
+        metas = self.plugin_runner.scan()
+        self.lesson_page.set_available_plugins(metas)
+
+    def _on_lesson_plugin_selected(self, path_str: str) -> None:
+        if not path_str:
+            self.plugin_runner.unload()
+            self.lesson_page.set_plugin_capabilities(False, False)
+            self.lesson_page.update_status("插件已关闭（显示原始腕部画面）")
+            return
+        ok, msg = self.plugin_runner.load(Path(path_str))
+        self.lesson_page.set_plugin_capabilities(
+            self.plugin_runner.has_capture_support(),
+            self.plugin_runner.has_samples_list(),
+        )
+        self.lesson_page.update_status(msg, is_error=not ok)
+        self.statusBar().showMessage(msg)
+
+    def _on_reload_lesson_plugin(self) -> None:
+        ok, msg = self.plugin_runner.reload_active()
+        self.lesson_page.set_plugin_capabilities(
+            self.plugin_runner.has_capture_support(),
+            self.plugin_runner.has_samples_list(),
+        )
+        self.lesson_page.update_status(msg, is_error=not ok)
+        self.statusBar().showMessage(msg)
+
+    def _on_lesson_capture_sample(self) -> None:
+        st = self._current_robot_state_for_plugin()
+        ok, msg = self.plugin_runner.capture_sample(st["T_base_link6"], st["joints_deg"])
+        self.lesson_page.update_status(msg, is_error=not ok)
+        self.statusBar().showMessage(msg)
+
+    def _on_lesson_undo_sample(self) -> None:
+        ok, msg = self.plugin_runner.undo_sample()
+        self.lesson_page.update_status(msg, is_error=not ok)
+        self.statusBar().showMessage(msg)
+
+    def _on_lesson_solve_hand_eye(self) -> None:
+        ok, msg = self.plugin_runner.solve_plugin_hand_eye(save_yaml=True)
+        self.lesson_page.update_status(msg, is_error=not ok)
+        if ok:
+            self.T_link6_cam_cv = load_wrist_extrinsic_cv()
+        QMessageBox.information(self, "课程插件手眼标定解算", msg)
+
+    def _on_lesson_jog_joint_delta(self, joint_idx: int, delta_deg: float) -> None:
+        if not self.is_enabled:
+            return
+        base_q = self.real_ctrl.get_latched_target_deg() if (self.is_real_mode and self.real_ctrl.is_connected) else list(self.latest_target_deg)
+        base_q[joint_idx] = float(
+            np.clip(
+                base_q[joint_idx] + float(delta_deg),
+                self.safety.soft_min_deg[joint_idx],
+                self.safety.soft_max_deg[joint_idx],
+            )
+        )
+        self._dispatch_joint_or_gripper(joints_deg=base_q, sync_plan=False)
+        self.statusBar().showMessage(f"📚 教程联动微调 J{joint_idx+1} {delta_deg:+.1f}° → {base_q[joint_idx]:+.1f}°")
+
+    def _on_lesson_preset_pose(self, key: str) -> None:
+        if key == "overhead":
+            self._dispatch_joint_or_gripper(joints_deg=[0.0, -52.0, -68.0, 0.0, -55.0, 0.0], sync_plan=True)
+        elif key == "ready":
+            self._on_preset_ready()
+        else:
+            self._on_go_home()
 
     def _current_T_base_cam_cv(self) -> np.ndarray:
         import mujoco
@@ -872,10 +1116,44 @@ class AliciaStudioV4Window(QMainWindow):
         return T_b_l6 @ self.T_link6_cam_cv
 
     # ==================================================================
-    # 5. 20 Hz 状态同步 + 仿真路点顺序回放推进
+    # 5. 20 Hz 按需零卡顿状态同步 + 异步课程插件驱动 + 路点顺序回放
     # ==================================================================
+    def _render_lesson_canvas(
+        self,
+        rgb: np.ndarray,
+        depth_m: Optional[np.ndarray],
+        intr_dict: Dict[str, Any],
+        raw_title: str,
+    ) -> None:
+        """在视觉教程页异步驱动外部课程插件并渲染标注帧（无阻塞，异常自动回退原图）。"""
+        if self.plugin_runner.is_active:
+            self.plugin_runner.submit_frame(rgb, depth_m, intr_dict, self._current_robot_state_for_plugin())
+            res = self.plugin_runner.get_latest_result()
+            if res.annotated_rgb is not None and not res.error_text:
+                self.lesson_page.cam_canvas.set_frame(
+                    res.annotated_rgb,
+                    title=f"🧩 {self.plugin_runner.active_name} ({res.proc_ms:.1f} ms)",
+                )
+            else:
+                self.lesson_page.cam_canvas.set_frame(rgb, title=f"{raw_title} [插件回退原图]")
+            if res.frame_seq != self._last_plugin_seq:
+                self._last_plugin_seq = res.frame_seq
+                self.lesson_page.update_status(
+                    res.status_text or "插件运行中...",
+                    proc_ms=res.proc_ms,
+                    metrics=res.metrics,
+                    is_error=bool(res.error_text),
+                )
+        else:
+            self.lesson_page.cam_canvas.set_frame(rgb, title=raw_title)
+
     def _on_poll_tick(self) -> None:
         if self._closing:
+            return
+
+        cur_page = self.page_stack.currentIndex()
+        # 主页空闲态且未启动仿真/真机时零开销直接返回
+        if not self.is_real_mode and not self._sim_started:
             return
 
         if not self.is_real_mode:
@@ -905,12 +1183,18 @@ class AliciaStudioV4Window(QMainWindow):
                     self._ui_alert_override = None
                     self._set_safety_banner(sf.get("level", "ok"), sf.get("summary", "安全正常"))
 
-                self.tactile_widget.update_from_contacts(self.latest_left_contacts, self.latest_right_contacts)
-                if self.adv_dialog.isVisible():
+                if cur_page == PAGE_WORKBENCH:
+                    self.tactile_widget.update_from_contacts(self.latest_left_contacts, self.latest_right_contacts)
+                    self._sync_ui_readouts()
+                elif cur_page == PAGE_LESSON:
+                    self._current_T_base_cam_cv()
+                    self.lesson_page.update_robot_readout(
+                        self.latest_angles_deg, self.latest_link6_T[:3, 3].tolist(), self.latest_tool_rpy
+                    )
+                elif cur_page == PAGE_CALIB:
                     self.adv_dialog.telemetry_widget.push_sample(
                         self.latest_angles_deg, self.latest_target_deg, [0.0] * 6, [0.0] * 6
                     )
-                self._sync_ui_readouts()
 
                 # 仿真模式路点全序回放：等待当前轨迹真正执行完毕后再自动走下一个点！
                 if self._replay_active and self._sim_replay_waiting:
@@ -926,17 +1210,27 @@ class AliciaStudioV4Window(QMainWindow):
                 pass
             if latest_cam is not None:
                 self.latest_sim_cam_payload = latest_cam
-                ws_poly = None
-                lm = latest_cam.get("left_meta")
-                if lm and lm.get("cam_name") == "wrist_d405":
-                    ws_poly = self._project_active_ws_to_sim_cam(lm)
-                self.left_cam.set_frame(
-                    latest_cam["left_img"],
-                    title=latest_cam["left_title"],
-                    picked_uv=self._latest_picked_left,
-                    ws_polygon_uv=ws_poly,
-                )
-                self.right_cam.set_frame(latest_cam["right_img"], title=latest_cam["right_title"])
+                if cur_page == PAGE_WORKBENCH:
+                    ws_poly = None
+                    lm = latest_cam.get("left_meta")
+                    if lm and lm.get("cam_name") == "wrist_d405":
+                        ws_poly = self._project_active_ws_to_sim_cam(lm)
+                    self.left_cam.set_frame(
+                        latest_cam["left_img"],
+                        title=latest_cam["left_title"],
+                        picked_uv=self._latest_picked_left,
+                        ws_polygon_uv=ws_poly,
+                    )
+                    self.right_cam.set_frame(latest_cam["right_img"], title=latest_cam["right_title"])
+                elif cur_page == PAGE_LESSON:
+                    lm = latest_cam.get("left_meta") or {}
+                    rgb_sim = latest_cam["left_img"]
+                    dep_sim = lm.get("depth_m")
+                    h, w = rgb_sim.shape[:2]
+                    fovy = float(lm.get("fovy", 58.0))
+                    fy = (h * 0.5) / float(np.tan(np.deg2rad(fovy) * 0.5))
+                    intr_d = {"width": w, "height": h, "fx": fy, "fy": fy, "cx": w * 0.5, "cy": h * 0.5, "coeffs": [0.0] * 5}
+                    self._render_lesson_canvas(rgb_sim, dep_sim, intr_d, "仿真腕部相机 (原始画面)")
         else:
             tel = self.real_ctrl.get_telemetry()
             if tel.connected:
@@ -950,9 +1244,10 @@ class AliciaStudioV4Window(QMainWindow):
                 self.latest_temps_c = tel.temperatures_c
                 self.latest_traj_busy = tel.traj_busy
 
-                self._send_sim_cmd(
-                    {"type": "sync_real_qpos", "angles_deg": self.latest_angles_deg, "gripper": self.latest_gripper}
-                )
+                if self._sim_started:
+                    self._send_sim_cmd(
+                        {"type": "sync_real_qpos", "angles_deg": self.latest_angles_deg, "gripper": self.latest_gripper}
+                    )
                 rep = self.safety.check_and_clamp_joints_deg(self.latest_angles_deg)
                 if self._ui_alert_override and time.perf_counter() < self._ui_alert_override[0]:
                     self._set_safety_banner(self._ui_alert_override[1]["level"], self._ui_alert_override[1]["summary"])
@@ -960,39 +1255,67 @@ class AliciaStudioV4Window(QMainWindow):
                     self._ui_alert_override = None
                     self._set_safety_banner(rep.level, f"{rep.summary_text} | 真机 {tel.control_mode} {tel.poll_hz:.0f}Hz")
 
-                if self.adv_dialog.isVisible():
+                if cur_page == PAGE_WORKBENCH:
+                    self._sync_ui_readouts()
+                elif cur_page == PAGE_LESSON:
+                    self.lesson_page.update_robot_readout(self.latest_angles_deg, tel.link6_pos, self.latest_tool_rpy)
+                elif cur_page == PAGE_CALIB:
                     self.adv_dialog.telemetry_widget.push_sample(
                         self.latest_angles_deg, self.latest_target_deg, self.latest_torques_nm, self.latest_temps_c
                     )
-                self._sync_ui_readouts()
 
             pkt = self.d405_worker.get_latest()
             if pkt is not None:
+                is_new_frame = pkt.timestamp != self._last_real_d405_ts
                 self.latest_real_d405 = pkt
-                T_b_cam = self._current_T_base_cam_cv()
-                active_ws = self.ws_mgr.get_active()
-                poly_uv = self.ws_mgr.project_zone_to_image(active_ws, pkt.intrinsics, T_b_cam)
-                ws_ov = (poly_uv, active_ws.label) if poly_uv is not None else None
-                self.left_cam.set_frame(
-                    pkt.rgb,
-                    title=f"腕部 D405 彩色图 ({pkt.fps:.0f} FPS)",
-                    picked_uv=self._latest_picked_left,
-                    ws_polygon_uv=ws_ov,
-                    aruco_overlays=self._latest_aruco_overlays,
-                )
-                self.right_cam.set_frame(
-                    pkt.depth_vis,
-                    title=f"腕部 D405 对齐深度 (中心 {pkt.center_depth_mm:.0f} mm)",
-                    ws_polygon_uv=ws_ov,
-                )
+                if is_new_frame:
+                    self._last_real_d405_ts = pkt.timestamp
+                    if cur_page == PAGE_WORKBENCH:
+                        T_b_cam = self._current_T_base_cam_cv()
+                        active_ws = self.ws_mgr.get_active()
+                        poly_uv = self.ws_mgr.project_zone_to_image(active_ws, pkt.intrinsics, T_b_cam)
+                        ws_ov = (poly_uv, active_ws.label) if poly_uv is not None else None
+                        self.left_cam.set_frame(
+                            pkt.rgb,
+                            title=f"腕部 D405 彩色图 ({pkt.fps:.0f} FPS)",
+                            picked_uv=self._latest_picked_left,
+                            ws_polygon_uv=ws_ov,
+                            aruco_overlays=self._latest_aruco_overlays,
+                        )
+                        self.right_cam.set_frame(
+                            pkt.depth_vis,
+                            title=f"腕部 D405 对齐深度 (中心 {pkt.center_depth_mm:.0f} mm)",
+                            ws_polygon_uv=ws_ov,
+                        )
+                    elif cur_page == PAGE_LESSON:
+                        self._render_lesson_canvas(
+                            pkt.rgb,
+                            pkt.depth_m,
+                            pkt.intrinsics.to_plugin_dict(),
+                            f"腕部 D405 彩色图 ({pkt.fps:.0f} FPS)",
+                        )
+                elif cur_page == PAGE_LESSON and self.plugin_runner.is_active:
+                    # 后台插件刚产出新一帧标注结果时及时刷新画布
+                    res = self.plugin_runner.get_latest_result()
+                    if res.frame_seq != self._last_plugin_seq and res.annotated_rgb is not None and not res.error_text:
+                        self._last_plugin_seq = res.frame_seq
+                        self.lesson_page.cam_canvas.set_frame(
+                            res.annotated_rgb,
+                            title=f"🧩 {self.plugin_runner.active_name} ({res.proc_ms:.1f} ms)",
+                        )
+                        self.lesson_page.update_status(res.status_text, proc_ms=res.proc_ms, metrics=res.metrics, is_error=False)
             else:
-                self.left_cam.set_placeholder(self.d405_worker.status_message)
-                self.right_cam.set_placeholder("等待 D405 对齐深度流...\n（请关闭 RealSense.Viewer.exe）")
+                if cur_page == PAGE_WORKBENCH:
+                    self.left_cam.set_placeholder(self.d405_worker.status_message)
+                    self.right_cam.set_placeholder("等待 D405 对齐深度流...\n（请关闭 RealSense.Viewer.exe）")
+                elif cur_page == PAGE_LESSON:
+                    self.lesson_page.cam_canvas.set_placeholder(self.d405_worker.status_message)
 
-            snap = self.tactile_worker.get_snapshot()
-            self.tactile_widget.set_connection_state(snap.connected_left or snap.connected_right, snap.status_msg)
-            if snap.source == "real":
-                self.tactile_widget.update_from_real_60pt(snap.left_60_mn, snap.right_60_mn)
+            if cur_page == PAGE_WORKBENCH:
+                snap = self.tactile_worker.get_snapshot()
+                self.tactile_widget.set_connection_state(snap.connected_left or snap.connected_right, snap.status_msg)
+                if snap.source == "real":
+                    self.tactile_widget.update_from_real_60pt(snap.left_60_mn, snap.right_60_mn)
 
     def _project_active_ws_to_sim_cam(self, meta: Dict[str, Any]) -> Optional[Tuple[np.ndarray, str]]:
         try:
@@ -1016,6 +1339,14 @@ class AliciaStudioV4Window(QMainWindow):
         )
         if self._slider_dragging:
             return
+        if (
+            self._last_sync_angles is not None
+            and abs(self.latest_gripper - self._last_sync_grip) < 0.8
+            and all(abs(self.latest_angles_deg[i] - self._last_sync_angles[i]) < 0.05 for i in range(6))
+        ):
+            return
+        self._last_sync_angles = list(self.latest_angles_deg)
+        self._last_sync_grip = float(self.latest_gripper)
         self._updating_sliders = True
         try:
             for i in range(6):
@@ -1035,12 +1366,15 @@ class AliciaStudioV4Window(QMainWindow):
         if not want_real:
             self._disconnect_real_all(ask_park=True)
             self.is_real_mode = False
+            self._ensure_sim_started()
             self._send_sim_cmd({"type": "set_real_mirror", "enabled": False})
             self.sim_cam_cb.setVisible(True)
             self.d405_reconnect_btn.setVisible(False)
             self.mocap_chk.setEnabled(True)
             self.reset_obj_btn.setEnabled(True)
             self.tactile_widget.set_connection_state(False, "仿真压触模式")
+            self.nav_mode_lbl.setText("仿真运行中")
+            self.nav_mode_lbl.setStyleSheet("color: #58a6ff; font-size: 11px; font-weight: bold; padding: 6px; background: transparent;")
             self.statusBar().showMessage("已安全切回 MuJoCo 物理仿真模式")
             return
 
@@ -1089,8 +1423,13 @@ class AliciaStudioV4Window(QMainWindow):
         self.reset_obj_btn.setEnabled(False)
         self.sim_cam_cb.setVisible(False)
         self.d405_reconnect_btn.setVisible(True)
+        self._ensure_sim_started()
         self._send_sim_cmd({"type": "set_real_mirror", "enabled": True})
         self._send_sim_cmd({"type": "sync_real_qpos", "angles_deg": tel.angles_deg, "gripper": tel.gripper})
+        self.nav_mode_lbl.setText(f"真机在线\n{port}")
+        self.nav_mode_lbl.setStyleSheet("color: #3fb950; font-size: 11px; font-weight: bold; padding: 6px; background: transparent;")
+        if self.page_stack.currentIndex() == PAGE_HOME:
+            self._switch_page(PAGE_WORKBENCH)
 
         self.d405_worker.start()
         lp = self.tactile_widget.left_port_cb.currentText().strip()
@@ -1596,7 +1935,7 @@ class AliciaStudioV4Window(QMainWindow):
     def _on_save_mit_gains(self) -> None:
         kp7, kd7 = self.adv_dialog.read_mit_gains()
         self.safety.save_mit_gains_to_yaml(kp7, kd7, gravity_scale=self.adv_dialog.mit_ff_sb.value())
-        QMessageBox.information(self.adv_dialog, "已保存", "逐关节 MIT 增益与重力前馈比例已写入 safety_limits.yaml。")
+        QMessageBox.information(self, "已保存", "逐关节 MIT 增益与重力前馈比例已写入 safety_limits.yaml。")
 
     def _on_speed_band_row_clicked(self, _row: int, _col: int) -> None:
         bkey = self.adv_dialog.selected_speed_band()
@@ -1616,11 +1955,11 @@ class AliciaStudioV4Window(QMainWindow):
 
     def _on_start_full_sysid(self) -> None:
         if not (self.is_real_mode and self.real_ctrl.is_connected):
-            QMessageBox.information(self.adv_dialog, "提示", "请先连接真机 (MIT 模式) 后再运行 15 秒动力学/摩擦辨识。")
+            QMessageBox.information(self, "提示", "请先连接真机 (MIT 模式) 后再运行 15 秒动力学/摩擦辨识。")
             return
         ad = self.adv_dialog
         if QMessageBox.warning(
-            ad,
+            self,
             "15 秒真机动力学/摩擦 SysID 确认",
             "将在高空安全区执行 15 秒全 6 关节平滑多频傅里叶激励，自动辨识：\n"
             "• 真实重力比例与末端 D405/支架/触觉皮肤负载质量与质心；\n"
@@ -1645,11 +1984,11 @@ class AliciaStudioV4Window(QMainWindow):
 
     def _on_start_quick_payload(self) -> None:
         if not (self.is_real_mode and self.real_ctrl.is_connected):
-            QMessageBox.information(self.adv_dialog, "提示", "请先连接真机 (MIT 模式) 后再运行 3 秒末端负载快检。")
+            QMessageBox.information(self, "提示", "请先连接真机 (MIT 模式) 后再运行 3 秒末端负载快检。")
             return
         ad = self.adv_dialog
         if QMessageBox.warning(
-            ad,
+            self,
             "3 秒末端负载快检确认",
             "将在高空切换 3 个手腕姿态采集静态力矩，仅重算末端负载质量与质心（保留已有摩擦/惯量参数），\n"
             "适合拆装相机、指垫或夹持标定板后快速修正重力补偿。确认开始吗？",
@@ -1675,19 +2014,19 @@ class AliciaStudioV4Window(QMainWindow):
             self.adv_dialog.mit_ff_sb.blockSignals(True)
             self.adv_dialog.mit_ff_sb.setValue(float(rep.profile.ff_gravity_ratio))
             self.adv_dialog.mit_ff_sb.blockSignals(False)
-            QMessageBox.information(self.adv_dialog, "真机动力学辨识完成", rep.summary)
+            QMessageBox.information(self, "真机动力学辨识完成", rep.summary)
         else:
-            QMessageBox.warning(self.adv_dialog, "真机动力学辨识未完成", rep.summary)
+            QMessageBox.warning(self, "真机动力学辨识未完成", rep.summary)
 
     def _start_closed_loop_bands(self, band_keys: List[str], title: str) -> None:
         if not (self.is_real_mode and self.real_ctrl.is_connected):
-            QMessageBox.information(self.adv_dialog, "提示", "请先连接真机 (MIT 模式) 后再启动闭环自动校准。")
+            QMessageBox.information(self, "提示", "请先连接真机 (MIT 模式) 后再启动闭环自动校准。")
             return
         ad = self.adv_dialog
         tgt_score = ad.target_score_sb.value()
         max_it = ad.tune_rounds_sb.value()
         if QMessageBox.warning(
-            ad,
+            self,
             title,
             f"即将对速度段 {band_keys} 自动执行闭环校准：\n"
             f"• 每轮自动跑 6 关节+夹爪平稳度验证 → 自动更新 Kp/Kd/重力前馈 → 复测；\n"
@@ -1724,13 +2063,13 @@ class AliciaStudioV4Window(QMainWindow):
 
     def _on_start_smoothness_benchmark(self) -> None:
         if not (self.is_real_mode and self.real_ctrl.is_connected):
-            QMessageBox.information(self.adv_dialog, "提示", "请先连接真机 (MIT 模式) 后再运行平稳度验证轨迹。")
+            QMessageBox.information(self, "提示", "请先连接真机 (MIT 模式) 后再运行平稳度验证轨迹。")
             return
         ad = self.adv_dialog
         self._on_apply_mit_gains()
         spd = float(self.speed_slider.value())
         if QMessageBox.warning(
-            ad,
+            self,
             "全关节 + 夹爪平稳度验证确认",
             f"将以当前速度 speed={spd:.0f} 执行全 6 关节 + 夹爪联合平稳度与抗下坠验证。\n"
             f"请确认工作台已清场、随时可按 Esc 急停，开始验证吗？",
@@ -1808,16 +2147,16 @@ class AliciaStudioV4Window(QMainWindow):
         self._on_speed_changed(self.speed_slider.value())
         if res.last_report is not None and res.last_report.ok:
             self._populate_benchmark_table(res.last_report)
-        QMessageBox.information(self.adv_dialog, "速度段 MIT 自动闭环校准完成", res.summary)
+        QMessageBox.information(self, "速度段 MIT 自动闭环校准完成", res.summary)
 
     def _handle_smoothness_benchmark_done(self, rep: SmoothnessBenchmarkReport) -> None:
         self._set_calib_buttons_busy(False)
         self.adv_dialog.tune_status_lbl.setText(rep.summary)
         if rep.ok and rep.per_joint:
             self._populate_benchmark_table(rep)
-            QMessageBox.information(self.adv_dialog, "全关节 + 夹爪平稳度验证报告", rep.summary)
+            QMessageBox.information(self, "全关节 + 夹爪平稳度验证报告", rep.summary)
         else:
-            QMessageBox.warning(self.adv_dialog, "平稳度验证未完成", rep.summary)
+            QMessageBox.warning(self, "平稳度验证未完成", rep.summary)
 
     def _on_run_fk_audit(self) -> None:
         robot_api = self.real_ctrl.robot_api if self.is_real_mode else None
@@ -1827,12 +2166,12 @@ class AliciaStudioV4Window(QMainWindow):
         lines = [rep.summary, ""] + [
             f"• {c.label}: tool0 差={c.tool0_pos_diff_mm:.2f} mm / {c.tool0_rot_diff_deg:.2f}°" for c in rep.comparisons
         ]
-        QMessageBox.information(self.adv_dialog, "结构一致性核验", "\n".join(lines))
+        QMessageBox.information(self, "结构一致性核验", "\n".join(lines))
 
     def _on_fit_table_height(self) -> None:
         _, depth_m, intr, _ = self._get_active_wrist_rgbd_and_pose("left")
         if depth_m is None or intr is None:
-            QMessageBox.warning(self.adv_dialog, "无深度帧", "请确保腕部 D405 在线且俯视桌面。")
+            QMessageBox.warning(self, "无深度帧", "请确保腕部 D405 在线且俯视桌面。")
             return
         self._current_T_base_cam_cv()
         ok, tz_m, _, msg = fit_table_height_from_depth(depth_m, intr, self.latest_link6_T, self.T_link6_cam_cv, save_yaml=True)
@@ -1853,9 +2192,12 @@ class AliciaStudioV4Window(QMainWindow):
         self.adv_dialog.he_status_lbl.setText(f"✓ 支架外参已保存 pos={[round(x*1000,1) for x in pos_m]}mm, RPY={rpy_deg}°")
 
     def _on_generate_charuco_png(self) -> None:
-        out = generate_charuco_board_png()
-        self.adv_dialog.he_status_lbl.setText(f"✓ 已生成：{out}")
-        QMessageBox.information(self.adv_dialog, "标定板已生成", f"已保存至：\n{out}\n请按 A4 100% 原始尺寸打印。")
+        out = generate_charuco_board_png(also_save_pdf=True)
+        pdf_p = out.with_suffix(".pdf")
+        msg = f"✓ 已生成 300 DPI A4 ChArUco 标定板 (含 100.0mm 校验尺)：\nPNG: {out}\nPDF: {pdf_p}"
+        self.adv_dialog.he_status_lbl.setText(f"✓ 已生成：{pdf_p.name} / {out.name}")
+        self.lesson_page.board_hint_lbl.setText(f"✓ 已保存：{pdf_p}")
+        QMessageBox.information(self, "300 DPI A4 标定板已生成", f"{msg}\n\n请按 A4 100% 原始尺寸打印，并用直尺核对底部标尺为 100.0 mm。")
 
     def _on_capture_hand_eye(self) -> None:
         rgb, _, intr, _ = self._get_active_wrist_rgbd_and_pose("left")
@@ -1884,7 +2226,7 @@ class AliciaStudioV4Window(QMainWindow):
             rpy = rot_to_rpy_deg(T_sol[:3, :3])
             for sb, v in zip(self.adv_dialog.he_sbs, [pos_mm[0], pos_mm[1], pos_mm[2], rpy[0], rpy[1], rpy[2]]):
                 sb.setValue(float(v))
-        QMessageBox.information(self.adv_dialog, "手眼标定结果", msg)
+        QMessageBox.information(self, "手眼标定结果", msg)
 
     def _on_connect_tactile(self, lp: str, ls: int, rp: str, rs: int) -> None:
         self.tactile_worker.start(left_port=lp, left_slave=ls, right_port=rp, right_slave=rs)
@@ -2110,6 +2452,7 @@ if __name__ == "__main__":
             return
         self._closing = True
         self._poll_timer.stop()
+        self.plugin_runner.stop()
         try:
             self.adv_dialog.close()
         except Exception:

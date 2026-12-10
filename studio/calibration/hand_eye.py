@@ -164,23 +164,92 @@ def fit_table_height_from_depth(
     return True, z_med, tilt_deg, msg
 
 
+HAND_EYE_SAMPLES_JSON = Path(r"C:\Robotic\hardware\calibration\hand_eye_samples.json")
+
+# 官方 synriard Alicia_M_v1_2 URDF 精确验证：tool0 在 link6 的 +Z = +0.150 m 处
+T_LINK6_TOOL0 = np.array(
+    [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.150],
+        [0.0, 0.0, 0.0, 1.0],
+    ],
+    dtype=np.float64,
+)
+
+
 def generate_charuco_board_png(
-    out_path: Path = Path(r"C:\Robotic\hardware\calibration\charuco_a4_5x7.png"),
+    out_path: Path = Path(r"C:\Robotic\hardware\calibration\charuco_a4_5x7_30mm.png"),
     squares_x: int = 5,
     squares_y: int = 7,
     square_len_m: float = 0.030,
     marker_len_m: float = 0.022,
+    also_save_pdf: bool = True,
 ) -> Path:
-    """生成 A4 可直接 100% 比例打印的 ChArUco (5×7, DICT_4X4_50, 30mm 方格) 标定板 PNG。"""
+    """
+    生成 300 DPI 精确 1:1 A4 可打印 ChArUco (5×7, DICT_4X4_50, 30.0mm 方格 / 22.0mm 标签) 标定板 PNG + PDF，
+    底部附带精确 100.0 mm 实体校验标尺（与 my_examples/generate_calib_boards.py 100% 对齐）。
+    """
+    dpi = 300
+    mm_to_px = lambda mm: int(round(mm * dpi / 25.4))
+    w_px, h_px = mm_to_px(210.0), mm_to_px(297.0)
+    canvas = np.full((h_px, w_px), 255, dtype=np.uint8)
+
+    sq_mm = square_len_m * 1000.0
+    mk_mm = marker_len_m * 1000.0
+    bw_px, bh_px = mm_to_px(squares_x * sq_mm), mm_to_px(squares_y * sq_mm)
+
     aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
     board = cv2.aruco.CharucoBoard((squares_x, squares_y), square_len_m, marker_len_m, aruco_dict)
-    img = board.generateImage((1500, 2100), marginSize=80, borderBits=1)
+    board_img = board.generateImage((bw_px, bh_px), marginSize=0, borderBits=1)
+
+    x0 = max(0, (w_px - bw_px) // 2)
+    y0 = mm_to_px(28.0)
+    if y0 + bh_px <= h_px and x0 + bw_px <= w_px:
+        canvas[y0 : y0 + bh_px, x0 : x0 + bw_px] = board_img
+    else:
+        canvas = board.generateImage((1500, 2100), marginSize=80, borderBits=1)
+        h_px, w_px = canvas.shape
+
+    title = "Alicia-M + RealSense D405 Hand-Eye Calibration Board (ChArUco)"
+    spec = f"Grid: {squares_x}x{squares_y} | Dict: DICT_4X4_50 | Square: {sq_mm:.1f}mm | Marker: {mk_mm:.1f}mm"
+    for idx, text in enumerate((title, spec)):
+        sc = 1.15 if idx == 0 else 0.92
+        th = 3 if idx == 0 else 2
+        (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, sc, th)
+        cv2.putText(canvas, text, (max(10, (w_px - tw) // 2), mm_to_px(13.0 + idx * 8.5)), cv2.FONT_HERSHEY_SIMPLEX, sc, 0, th, cv2.LINE_AA)
+
+    # 底部精确 100.0 mm 校验标尺
+    ruler_px = mm_to_px(100.0)
+    rx0 = (w_px - ruler_px) // 2
+    rx1 = rx0 + ruler_px
+    ry = mm_to_px(266.0)
+    if ry + 50 < h_px:
+        cv2.line(canvas, (rx0, ry), (rx1, ry), 0, 4)
+        for step_mm in range(0, 101, 10):
+            tx = rx0 + mm_to_px(step_mm)
+            th_tick = mm_to_px(4.0) if step_mm % 50 == 0 else mm_to_px(2.5)
+            cv2.line(canvas, (tx, ry - th_tick), (tx, ry + th_tick), 0, 3)
+            if step_mm in (0, 50, 100):
+                cv2.putText(canvas, f"{step_mm}mm", (tx - 38, ry + th_tick + 40), cv2.FONT_HERSHEY_SIMPLEX, 0.95, 0, 2, cv2.LINE_AA)
+        rlbl = "SCALE CHECK BAR: MUST MEASURE 100.0 mm (PRINT AT 100% ACTUAL SIZE)"
+        (tw, _), _ = cv2.getTextSize(rlbl, cv2.FONT_HERSHEY_SIMPLEX, 0.85, 2)
+        cv2.putText(canvas, rlbl, (max(10, (w_px - tw) // 2), ry - mm_to_px(7.0)), cv2.FONT_HERSHEY_SIMPLEX, 0.85, 0, 2, cv2.LINE_AA)
+
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    ok, buf = cv2.imencode(".png", img)
-    if not ok:
-        raise RuntimeError("ChArUco PNG 编码失败")
-    out_path.write_bytes(buf.tobytes())
+    try:
+        from PIL import Image
+
+        pil_img = Image.fromarray(canvas, mode="L").convert("RGB")
+        pil_img.save(out_path, dpi=(dpi, dpi))
+        if also_save_pdf:
+            pil_img.save(out_path.with_suffix(".pdf"), "PDF", resolution=float(dpi))
+    except Exception:
+        ok, buf = cv2.imencode(".png", canvas)
+        if not ok:
+            raise RuntimeError("ChArUco PNG 编码失败")
+        out_path.write_bytes(buf.tobytes())
     return out_path
 
 
@@ -219,9 +288,11 @@ class HandEyeCalibrator:
         self._charuco_det = cv2.aruco.CharucoDetector(self._board)
         self._aruco_det = cv2.aruco.ArucoDetector(self._dict, cv2.aruco.DetectorParameters())
         self.samples: List[HandEyeSample] = []
+        self.last_comparison: List[Dict[str, Any]] = []
 
     def clear(self) -> None:
         self.samples.clear()
+        self.last_comparison.clear()
 
     def detect_board_pose(
         self,
@@ -230,12 +301,14 @@ class HandEyeCalibrator:
     ) -> Tuple[bool, Optional[np.ndarray], np.ndarray, str]:
         """
         检测图像中的 ChArUco 标定板（若无完整 ChArUco 则回退检测单个 DICT_4X4_50 ArUco 标牌）。
-        返回 (ok, T_cam_board_4x4, annotated_rgb, info_msg)。
+        兼容 OpenCV 4.x / 5.1.0 并使用 D405 真实出厂畸变系数 `intr.coeffs`。
         """
         vis = rgb.copy()
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         K = intr.to_matrix()
-        dist = np.zeros(5, dtype=np.float64)
+        dist = np.asarray(getattr(intr, "coeffs", (0.0, 0.0, 0.0, 0.0, 0.0)), dtype=np.float64).ravel()
+        if dist.size < 4:
+            dist = np.zeros(5, dtype=np.float64)
 
         # 1. 优先尝试 ChArUco 棋盘格角点（精度最高）
         ch_corners, ch_ids, m_corners, m_ids = self._charuco_det.detectBoard(gray)
@@ -246,9 +319,15 @@ class HandEyeCalibrator:
                 if ok:
                     R, _ = cv2.Rodrigues(rvec)
                     T_cb = make_T(R, tvec.ravel())
-                    cv2.aruco.drawDetectedCornersCharuco(vis, ch_corners, ch_ids, (0, 255, 180))
+                    # OpenCV 4.x / 5.1.0 通用安全角点绘制（规避 5.1.0 drawDetectedCornersCharuco .total() 崩溃）
+                    pts2d = np.asarray(ch_corners, dtype=np.float32).reshape(-1, 2)
+                    ids1d = np.asarray(ch_ids, dtype=np.int32).reshape(-1)
+                    for pt, cid in zip(pts2d, ids1d):
+                        u, v = int(round(float(pt[0]))), int(round(float(pt[1])))
+                        cv2.circle(vis, (u, v), 4, (0, 255, 180), -1, cv2.LINE_AA)
+                        cv2.putText(vis, str(int(cid)), (u + 4, v - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 240, 120), 1, cv2.LINE_AA)
                     cv2.drawFrameAxes(vis, K, dist, rvec, tvec, 0.05)
-                    return True, T_cb, vis, f"ChArUco 检测到 {len(ch_ids)} 角点 (距离 {float(tvec[2]):.3f} m)"
+                    return True, T_cb, vis, f"ChArUco 检测到 {len(ids1d)} 角点 (距离 {float(tvec.ravel()[2]):.3f} m)"
 
         # 2. 回退：单个 ArUco 标牌位姿估计
         corners, ids, _ = self._aruco_det.detectMarkers(gray)
@@ -265,7 +344,7 @@ class HandEyeCalibrator:
                 T_cb = make_T(R, tvec.ravel())
                 cv2.aruco.drawDetectedMarkers(vis, corners, ids)
                 cv2.drawFrameAxes(vis, K, dist, rvec, tvec, 0.04)
-                return True, T_cb, vis, f"单 ArUco #{int(ids[0][0])} 检测成功 (距离 {float(tvec[2]):.3f} m)"
+                return True, T_cb, vis, f"单 ArUco #{int(ids[0][0])} 检测成功 (距离 {float(tvec.ravel()[2]):.3f} m)"
 
         return False, None, vis, "未检测到 ChArUco / ArUco 标定板，请确保标定板清晰位于腕部画面中"
 
@@ -293,8 +372,27 @@ class HandEyeCalibrator:
         )
         return True, f"✓ 已采集第 {len(self.samples)} 组手眼样本（建议采集 6~10 组不同俯仰/偏航姿态）"
 
+    def save_samples_json(self, out_path: Path = HAND_EYE_SAMPLES_JSON) -> Path:
+        """将采集的原始手眼配对样本备份为 JSON（与 my_examples/02c_hand_eye_calibration.py --from-json 兼容）。"""
+        import json
+
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = [
+            {
+                "T_base_link6": s.T_base_link6.tolist(),
+                "T_cam_board": s.T_cam_board.tolist(),
+                "joints_deg": [float(a) for a in s.joints_deg],
+                "source": "ChArUco" if s.n_corners >= 6 else "ArUco",
+                "reproj_px": 0.0,
+            }
+            for s in self.samples
+        ]
+        out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        return out_path
+
     def solve(self, save_yaml: bool = True) -> Tuple[bool, Optional[np.ndarray], float, str]:
-        """使用 cv2.calibrateHandEye (PARK) 求解 T_link6_cam_cv，并计算静态标定板位置一致性 RMSE (mm)。"""
+        """同时对比 4 种 OpenCV 经典手眼算法 (PARK/TSAI/HORAUD/DANIILIDIS)，择优保存并备份原始 JSON 样本。"""
         if len(self.samples) < 4:
             return False, None, 0.0, f"至少需要 4 组不同旋转姿态的样本（当前仅 {len(self.samples)} 组，建议 6~10 组）"
 
@@ -303,36 +401,69 @@ class HandEyeCalibrator:
         R_t2c = [s.T_cam_board[:3, :3] for s in self.samples]
         t_t2c = [s.T_cam_board[:3, 3].reshape(3, 1) for s in self.samples]
 
-        R_c2g, t_c2g = cv2.calibrateHandEye(
-            R_gripper2base=R_g2b,
-            t_gripper2base=t_g2b,
-            R_target2cam=R_t2c,
-            t_target2cam=t_t2c,
-            method=cv2.CALIB_HAND_EYE_PARK,
-        )
-        T_link6_cam = make_T(R_c2g, t_c2g.ravel())
+        methods = [
+            ("PARK", cv2.CALIB_HAND_EYE_PARK),
+            ("TSAI", cv2.CALIB_HAND_EYE_TSAI),
+            ("HORAUD", cv2.CALIB_HAND_EYE_HORAUD),
+            ("DANIILIDIS", cv2.CALIB_HAND_EYE_DANIILIDIS),
+        ]
+        comp: List[Dict[str, Any]] = []
+        for mname, mflag in methods:
+            try:
+                R_c2g, t_c2g = cv2.calibrateHandEye(
+                    R_gripper2base=R_g2b,
+                    t_gripper2base=t_g2b,
+                    R_target2cam=R_t2c,
+                    t_target2cam=t_t2c,
+                    method=mflag,
+                )
+                T_cand = make_T(R_c2g, t_c2g.ravel())
+                pts = np.asarray([(s.T_base_link6 @ T_cand @ s.T_cam_board)[:3, 3] for s in self.samples], dtype=np.float64)
+                mean_p = np.mean(pts, axis=0)
+                dists_mm = np.linalg.norm(pts - mean_p, axis=1) * 1000.0
+                rmse = float(np.sqrt(np.mean(dists_mm ** 2)))
+                max_d = float(np.max(dists_mm))
+                comp.append(
+                    {
+                        "method": mname,
+                        "T_link6_cam_cv": T_cand,
+                        "rmse_mm": round(rmse, 3),
+                        "max_mm": round(max_d, 3),
+                        "pos_mm": [round(float(x * 1000.0), 1) for x in T_cand[:3, 3]],
+                        "rpy_deg": rot_to_rpy_deg(T_cand[:3, :3]),
+                    }
+                )
+            except Exception:
+                continue
 
-        # 用静止标定板在 base_link 中的多视角位置离散度评估 RMSE (mm)
-        board_positions = []
-        for s in self.samples:
-            T_base_board = s.T_base_link6 @ T_link6_cam @ s.T_cam_board
-            board_positions.append(T_base_board[:3, 3])
-        arr = np.asarray(board_positions, dtype=np.float64)
-        mean_p = np.mean(arr, axis=0)
-        rmse_mm = float(np.sqrt(np.mean(np.sum((arr - mean_p) ** 2, axis=1))) * 1000.0)
+        if not comp:
+            return False, None, 0.0, "4 种手眼标定算法均解算失败，请增加手腕旋转多样性后重试"
+
+        comp.sort(key=lambda x: x["rmse_mm"])
+        self.last_comparison = comp
+        best = comp[0]
+        T_link6_cam = best["T_link6_cam_cv"]
+        rmse_mm = float(best["rmse_mm"])
 
         if save_yaml:
             save_wrist_extrinsic_cv(
                 T_link6_cam,
-                method="charuco_park",
+                method=f"charuco_{best['method'].lower()}",
                 calibrated=True,
                 rmse_mm=rmse_mm,
             )
+            try:
+                self.save_samples_json()
+            except Exception:
+                pass
 
-        pos_mm = T_link6_cam[:3, 3] * 1000.0
-        rpy = rot_to_rpy_deg(T_link6_cam[:3, :3])
+        cmp_str = " | ".join(f"{c['method']}:{c['rmse_mm']:.2f}mm" for c in comp)
+        pos_mm = best["pos_mm"]
+        rpy = best["rpy_deg"]
         msg = (
-            f"✓ 手眼标定成功 ({len(self.samples)} 组) | 一致性 RMSE = {rmse_mm:.2f} mm | "
-            f"位置=({pos_mm[0]:+.1f}, {pos_mm[1]:+.1f}, {pos_mm[2]:+.1f}) mm, RPY={rpy}°"
+            f"✓ 手眼标定成功 ({len(self.samples)} 组, 最优 {best['method']}) | "
+            f"RMSE = {rmse_mm:.2f} mm (Max {best['max_mm']:.2f} mm) | "
+            f"位置=({pos_mm[0]:+.1f}, {pos_mm[1]:+.1f}, {pos_mm[2]:+.1f}) mm, RPY={rpy}°\n"
+            f"4 算法对比: {cmp_str}"
         )
         return True, T_link6_cam, rmse_mm, msg

@@ -52,7 +52,7 @@ class AdvancedSettingsDialog(QDialog):
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
 
-        self.tabs.addTab(self._build_mit_tab(), "⚙ MIT 调参与自校准")
+        self.tabs.addTab(self._wrap_scroll(self._build_mit_tab()), "⚙ MIT 调参与自校准")
         self.tabs.addTab(self._build_calib_tab(T_link6_cam_cv), "📐 手眼标定、结构核验与工作区管理")
         self.tabs.addTab(self._build_code_tab(), "💻 等价原厂 SDK 代码")
 
@@ -229,7 +229,7 @@ class AdvancedSettingsDialog(QDialog):
 
         # 下半区：实时遥测波形
         self.telemetry_widget = TelemetryPlotWidget()
-        self.telemetry_widget.setMinimumHeight(210)
+        self.telemetry_widget.setMinimumHeight(195)
         lay.addWidget(self.telemetry_widget, 2)
         return w
 
