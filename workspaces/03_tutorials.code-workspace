@@ -1,0 +1,20 @@
+{
+  "folders": [
+    { "name": "自建实战课程_MyCourses [环境: msdk]", "path": "../tutorials/my_courses" },
+    { "name": "原厂操作臂SDK与教程_Alicia-M-SDK", "path": "../tutorials/vendor_sdk/Alicia-M-SDK" },
+    { "name": "原厂示教臂SDK与教程_Alicia-D-SDK", "path": "../tutorials/vendor_sdk/Alicia-D-SDK" },
+    { "name": "共享标定板与文档_Hardware", "path": "../hardware" },
+    { "name": "工程文档_Docs", "path": "../docs" }
+  ],
+  "settings": {
+    "window.title": "[03 原厂教程与自建课程 | 环境: msdk] ${activeEditorShort}",
+    "python.defaultInterpreterPath": "C:\\AGY\\Miniconda3\\envs\\msdk\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.analysis.extraPaths": [
+      "C:\\Robotic",
+      "C:\\Robotic\\apps",
+      "C:\\Robotic\\tutorials\\vendor_sdk\\Alicia-M-SDK",
+      "C:\\Robotic\\tutorials\\vendor_sdk\\Alicia-D-SDK"
+    ]
+  }
+}

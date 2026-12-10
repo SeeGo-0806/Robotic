@@ -1,0 +1,37 @@
+# YOLO11-Seg 超参数配置 — 针对远程 Ubuntu 24.04 + RTX 5070 Ti (16 GB VRAM) 精调
+# 可配合 `zzz` CLI 零改造提交到 ZZZ 远程训练节点执行
+
+model: "yolo11m-seg.pt"      # 16 GB 显存可轻松跑 yolo11m-seg / yolo11s-seg，边缘分割更精细
+imgsz: 640                   # 细小物体也可提升至 800
+epochs: 150
+patience: 35                 # 验证集 mAP 连续 35 轮无提升自动早停
+batch: 16                    # RTX 5070 Ti 16 GB 安全高吞吐 batch
+workers: 8
+device: 0                    # GPU 0 (RTX 5070 Ti)
+amp: true                    # 开启自动混合精度
+cos_lr: true                 # 余弦退火学习率
+optimizer: "auto"
+lr0: 0.01
+lrf: 0.01
+weight_decay: 0.0005
+close_mosaic: 15             # 最后 15 轮关闭 Mosaic 精修掩码轮廓
+
+# 专为“桌面俯拍 + 两段式 Look-Again 抓取”定制的数据增强（仅作用于 Train，Val/Test 自动关闭）
+augment:
+  degrees: 180.0
+  translate: 0.15
+  scale: 0.50
+  fliplr: 0.5
+  flipud: 0.5
+  hsv_h: 0.015
+  hsv_s: 0.5
+  hsv_v: 0.4
+  mosaic: 1.0
+  copy_paste: 0.20
+  erasing: 0.15
+
+export:
+  format: "onnx"
+  opset: 12
+  simplify: true
+  dynamic: false

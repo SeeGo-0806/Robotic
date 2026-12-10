@@ -29,20 +29,22 @@ flowchart LR
     S1 --> S2 --> S3 --> S4 --> S5
 ```
 
-### 仓库目录映射（严格遵循纯英文路径 & 大文件不进 Git 规范）
+### 仓库目录映射（严格遵循 4 业务线纯英文路径 & 大文件不进 Git 规范）
+
+> 本项目归属于 `C:\Robotic\projects\grasp\`，安全限位由共享底座 `C:\Robotic\hardware\configs\safety_limits.yaml` 统一管理；亦可通过 `C:\Robotic\remote_train\` 无缝提交至远程 Ubuntu RTX 5070 Ti 训练！
 
 | 目录 | 跟踪状态 | 存放内容 |
 | :--- | :--- | :--- |
-| `01_data_collection/configs/` | Git 跟踪 | [grasp_dataset_spec.yaml](file:///C:/Robotic/01_data_collection/configs/grasp_dataset_spec.yaml)（类别表、采样矩阵、划分比例） |
-| `01_data_collection/scripts/` | Git 跟踪 | [capture_d405_dataset.py](file:///C:/Robotic/01_data_collection/scripts/capture_d405_dataset.py)、[prepare_and_split_dataset.py](file:///C:/Robotic/01_data_collection/scripts/prepare_and_split_dataset.py) |
-| `01_data_collection/raw/YYYYMMDD_grasp_v1/` | Git 忽略 | 原始 RGB 照片 + 对齐深度 `.npy` + `metadata.csv` + X-AnyLabeling 原始标注 |
-| `01_data_collection/processed/YYYYMMDD_grasp_v1/` | Git 忽略 | 按 Session 划分好的 `images/{train,val,test}`、`labels/{train,val,test}` 和 `dataset.yaml` |
-| `02_model_training/configs/` | Git 跟踪 | [yolo11_seg_rtx3060.yaml](file:///C:/Robotic/02_model_training/configs/yolo11_seg_rtx3060.yaml)（RTX 3060 6GB 超参数与增强策略） |
-| `02_model_training/scripts/` | Git 跟踪 | [train_yolo11_seg.py](file:///C:/Robotic/02_model_training/scripts/train_yolo11_seg.py)（训练、验证诊断、测试集盲评、导出 ONNX） |
-| `02_model_training/checkpoints/` & `logs/` | Git 忽略 | 训练权重 `best.pt`、曲线图 `results.png`、混淆矩阵 `confusion_matrix.png` |
-| `03_inference_deploy/configs/` | Git 跟踪 | [grasp_deploy_config.yaml](file:///C:/Robotic/03_inference_deploy/configs/grasp_deploy_config.yaml) + [safety_limits.yaml](file:///C:/Robotic/03_inference_deploy/configs/safety_limits.yaml) |
-| `03_inference_deploy/scripts/` | Git 跟踪 | [grasp_pose_estimator.py](file:///C:/Robotic/03_inference_deploy/scripts/grasp_pose_estimator.py)、[run_grasp_pipeline.py](file:///C:/Robotic/03_inference_deploy/scripts/run_grasp_pipeline.py) |
-| `03_inference_deploy/models/` | Git 忽略 | 精选上线部署的 `best.onnx`（供 `msdk` 零冲突高速推理） |
+| `projects/grasp/01_data_collection/configs/` | Git 跟踪 | [grasp_dataset_spec.yaml](file:///C:/Robotic/projects/grasp/01_data_collection/configs/grasp_dataset_spec.yaml)（类别表、采样矩阵、划分比例） |
+| `projects/grasp/01_data_collection/scripts/` | Git 跟踪 | [capture_d405_dataset.py](file:///C:/Robotic/projects/grasp/01_data_collection/scripts/capture_d405_dataset.py)、[prepare_and_split_dataset.py](file:///C:/Robotic/projects/grasp/01_data_collection/scripts/prepare_and_split_dataset.py) |
+| `projects/grasp/01_data_collection/raw/YYYYMMDD_grasp_v1/` | Git 忽略 | 原始 RGB 照片 + 对齐深度 `.npy` + `metadata.csv` + X-AnyLabeling 原始标注 |
+| `projects/grasp/01_data_collection/processed/YYYYMMDD_grasp_v1/` | Git 忽略 | 按 Session 划分好的 `images/{train,val,test}`、`labels/{train,val,test}` 和 `dataset.yaml` |
+| `projects/grasp/02_model_training/configs/` | Git 跟踪 | [yolo11_seg_rtx3060.yaml](file:///C:/Robotic/projects/grasp/02_model_training/configs/yolo11_seg_rtx3060.yaml)（本机 3060）& [yolo11_seg_rtx5070ti.yaml](file:///C:/Robotic/projects/grasp/02_model_training/configs/yolo11_seg_rtx5070ti.yaml)（远程 5070Ti） |
+| `projects/grasp/02_model_training/scripts/` | Git 跟踪 | [train_yolo11_seg.py](file:///C:/Robotic/projects/grasp/02_model_training/scripts/train_yolo11_seg.py)（训练、验证诊断、测试集盲评、导出 ONNX，自动兼容远程 ZZZ） |
+| `projects/grasp/02_model_training/checkpoints/` & `logs/` | Git 忽略 | 训练权重 `best.pt`、曲线图 `results.png`、混淆矩阵 `confusion_matrix.png` |
+| `projects/grasp/03_inference_deploy/configs/` & `hardware/configs/` | Git 跟踪 | [grasp_deploy_config.yaml](file:///C:/Robotic/projects/grasp/03_inference_deploy/configs/grasp_deploy_config.yaml) + 共享 [safety_limits.yaml](file:///C:/Robotic/hardware/configs/safety_limits.yaml) |
+| `projects/grasp/03_inference_deploy/scripts/` | Git 跟踪 | [grasp_pose_estimator.py](file:///C:/Robotic/projects/grasp/03_inference_deploy/scripts/grasp_pose_estimator.py)、[run_grasp_pipeline.py](file:///C:/Robotic/projects/grasp/03_inference_deploy/scripts/run_grasp_pipeline.py) |
+| `projects/grasp/03_inference_deploy/models/` | Git 忽略 | 精选上线部署的 `best.onnx`（供 `msdk` 零冲突高速推理） |
 
 ---
 

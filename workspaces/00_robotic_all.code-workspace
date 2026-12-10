@@ -1,0 +1,24 @@
+{
+  "folders": [
+    { "name": "00_总览_Robotic根目录", "path": ".." },
+    { "name": "01_上位机_Studio [msdk]", "path": "../apps/studio" },
+    { "name": "02a_抓取采图_Data [msdk]", "path": "../projects/grasp/01_data_collection" },
+    { "name": "02b_抓取训练_Train [grasp_train]", "path": "../projects/grasp/02_model_training" },
+    { "name": "02c_抓取部署_Deploy [msdk]", "path": "../projects/grasp/03_inference_deploy" },
+    { "name": "03_原厂与自建教程 [msdk]", "path": "../tutorials" },
+    { "name": "04_远程5070Ti联机 [zzz]", "path": "../remote_train" },
+    { "name": "05_共享硬件标定_Hardware", "path": "../hardware" },
+    { "name": "99_ZZZ远程训练平台源码 [独立]", "path": "../../AGY/zzz-train" }
+  ],
+  "settings": {
+    "window.title": "[Robotic 全景总控] ${activeEditorShort}${separator}${rootName}",
+    "python.defaultInterpreterPath": "C:\\AGY\\Miniconda3\\envs\\msdk\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.analysis.extraPaths": [
+      "C:\\Robotic",
+      "C:\\Robotic\\apps",
+      "C:\\Robotic\\tutorials\\vendor_sdk\\Alicia-M-SDK",
+      "C:\\Robotic\\tutorials\\vendor_sdk\\Alicia-D-SDK"
+    ]
+  }
+}

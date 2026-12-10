@@ -1,0 +1,16 @@
+{
+  "folders": [
+    { "name": "Robotic远程任务桥接_RemoteTrain [工具: zzz]", "path": "../remote_train" },
+    { "name": "抓取训练代码_GraspTrain [环境: grasp_train]", "path": "../projects/grasp/02_model_training" },
+    { "name": "ZZZ远程训练平台_独立工程 [C:\\AGY\\zzz-train]", "path": "../../AGY/zzz-train" }
+  ],
+  "settings": {
+    "window.title": "[04 远程5070Ti联机训练 | CLI: zzz] ${activeEditorShort}",
+    "python.defaultInterpreterPath": "C:\\AGY\\Miniconda3\\envs\\grasp_train\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.analysis.extraPaths": [
+      "C:\\Robotic",
+      "C:\\AGY\\zzz-train"
+    ]
+  }
+}

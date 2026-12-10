@@ -1,0 +1,39 @@
+# Stage 5 真机两段式 Look-Again 视觉抓取部署配置
+# 关联标定文件：C:\Robotic\hardware\calibration\workbench_sim2real.yaml
+# 关联安全限位：C:\Robotic\hardware\configs\safety_limits.yaml
+
+robot:
+  port: "COM9"
+  urdf_version: "v1_2"
+  control_mode: "mit"
+  move_speed: 18.0                 # 首次调试严格低速 (safety_limits 默认 20)
+  descent_speed: 12.0              # 垂直下探更慢，防止轻碰冲击
+  # 高空全局扫描关节角 (deg)，确保腕部 D405 俯视覆盖整个工作区 (距桌约 32~38 cm)
+  scan_joints_deg: [0.0, -75.0, -65.0, 0.0, -40.0, 0.0]
+  # 放置区基座 3D 坐标 (m)：抓起后移动到这里放下
+  place_xyz_m: [0.22, 0.18, 0.06]
+  place_lift_z_m: 0.16
+
+vision_model:
+  onnx_path: "C:/Robotic/projects/grasp/03_inference_deploy/models/grasp_v1_yolo11s.onnx"
+  meta_path: "C:/Robotic/projects/grasp/03_inference_deploy/models/grasp_v1_yolo11s_meta.json"
+  conf_threshold: 0.45
+  iou_threshold: 0.45
+  target_classes: []               # 留空表示任意类别均可抓取；填 ["block"] 则只抓指定类
+
+grasp_geometry:
+  mask_erode_px: 2                 # 腐蚀 2 像素消除 D405 双目边缘深度飞点
+  table_margin_m: 0.004            # 剔除距桌面 4 mm 以内的点，只保留物体本体点云
+  grasp_depth_from_top_m: 0.014    # 夹爪中心下探到物体顶面下方 14 mm 处夹紧
+  min_grasp_center_z_m: 0.015      # 与 safety_limits.yaml grasp_center_z_min_m 强一致
+  hover_look_again_height_m: 0.14  # 两段式精瞄悬停高度（距物体顶面 14 cm）
+  pre_grasp_clearance_m: 0.08      # 下探前预对齐高度（距物体顶面 8 cm）
+  lift_height_m: 0.14              # 抓起后安全抬升高度
+  # 夹爪几何参数（Alicia-M 标准版夹爪最大开合约 50 mm）
+  max_grasp_width_mm: 46.0         # 超过 46 mm 拒绝抓取防卡死
+  min_grasp_width_mm: 5.0
+  gripper_open_val: 850            # 预张开值 (0~1000)
+  gripper_close_val: 180           # 闭合抓取目标值（可按实际物体软硬微调）
+  # URDF 精确固定结构偏置：tool0 在 link6 +Z=0.150m，grasp_center 在 link6 +Z=0.122m
+  link6_to_tool0_z_m: 0.150
+  link6_to_grasp_center_z_m: 0.122

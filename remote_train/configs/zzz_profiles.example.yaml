@@ -1,0 +1,10 @@
+# 复制本文件为 zzz_profiles.local.yaml 后填入你的真实信息
+# 注意：*.local.yaml 已加入 .gitignore，绝不会上传到 GitHub！
+
+server:
+  url: "http://100.x.y.z:8765"        # ZZZ 的 Tailscale 固定内网 IP
+  token: "zzz_replace_with_your_token"
+
+ubuntu_envs:
+  grasp_yolo: "conda:train5070_yolo"
+  imitation_lerobot: "conda:train5070_lerobot"

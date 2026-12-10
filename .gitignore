@@ -1,25 +1,35 @@
 # ==============================================================================
-# Robotic Arm Project .gitignore
-# 核心原则：代码、配置、标定参数、文档进 Git；大体积数据集、模型权重、缓存不进 Git
+# Robotic Arm Project .gitignore (4-Track Modular Architecture)
+# 核心原则：代码、配置、标定参数、文档、工作区模板进 Git；
+#           大体积数据集、模型权重、原厂独立 SDK 仓库、运行日志、本机私密配置不进 Git
 # ==============================================================================
 
 # 1. 大体积数据与模型目录（保留 .gitkeep 维持目录结构）
-01_data_collection/raw/*
-!01_data_collection/raw/.gitkeep
+projects/*/01_data_collection/raw/*
+!projects/*/01_data_collection/raw/.gitkeep
 
-01_data_collection/processed/*
-!01_data_collection/processed/.gitkeep
+projects/*/01_data_collection/processed/*
+!projects/*/01_data_collection/processed/.gitkeep
 
-02_model_training/checkpoints/*
-!02_model_training/checkpoints/.gitkeep
+projects/*/02_model_training/checkpoints/*
+!projects/*/02_model_training/checkpoints/.gitkeep
 
-02_model_training/logs/*
-!02_model_training/logs/.gitkeep
+projects/*/02_model_training/logs/*
+!projects/*/02_model_training/logs/.gitkeep
 
-03_inference_deploy/models/*
-!03_inference_deploy/models/.gitkeep
+projects/*/03_inference_deploy/models/*
+!projects/*/03_inference_deploy/models/.gitkeep
 
-# 2. 防止误提交的常见大数据 / 视频 / 采集包格式
+runtime_logs/*
+!runtime_logs/.gitkeep
+
+# 2. 第三方原厂 SDK（各自保留独立 .git 仓库）与本机远程联机私密配置
+tutorials/vendor_sdk/
+remote_train/configs/*.local.yaml
+remote_train/configs/.env
+.env
+
+# 3. 防止误提交的常见大数据 / 视频 / 采集包格式
 *.hdf5
 *.h5
 *.bag
@@ -44,7 +54,7 @@
 *.tar.gz
 *.tgz
 
-# 3. 防止误提交的模型权重文件
+# 4. 防止误提交的模型权重文件
 *.pt
 *.pth
 *.ckpt
@@ -59,8 +69,7 @@
 *.pb
 *.weights
 
-# 4. Python / 虚拟环境 / 第三方官方 SDK 源码 / 实验追踪缓存
-sdk/
+# 5. Python / 虚拟环境 / 实验追踪缓存
 __pycache__/
 *.py[cod]
 *$py.class
@@ -77,8 +86,9 @@ runs/
 lightning_logs/
 tensorboard/
 *.log
+logs/
 
-# 5. Windows / 编辑器系统文件
+# 6. Windows / 编辑器系统文件
 Thumbs.db
 ehthumbs.db
 Desktop.ini

@@ -1,0 +1,19 @@
+{
+  "folders": [
+    { "name": "Stage1-3_数据采集与划分 [环境: msdk]", "path": "../projects/grasp/01_data_collection" },
+    { "name": "Stage4_模型训练与导出 [环境: grasp_train / 远程5070Ti]", "path": "../projects/grasp/02_model_training" },
+    { "name": "Stage5_ONNX真机抓取部署 [环境: msdk]", "path": "../projects/grasp/03_inference_deploy" },
+    { "name": "共享手眼标定与安全限位_Hardware", "path": "../hardware" },
+    { "name": "远程5070Ti提交配置_RemoteTrain", "path": "../remote_train" }
+  ],
+  "settings": {
+    "window.title": "[02 目标抓取 Grasp | 采图/部署=msdk, 训练=grasp_train] ${activeEditorShort}",
+    "python.defaultInterpreterPath": "C:\\AGY\\Miniconda3\\envs\\msdk\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.analysis.extraPaths": [
+      "C:\\Robotic",
+      "C:\\Robotic\\apps",
+      "C:\\Robotic\\tutorials\\vendor_sdk\\Alicia-M-SDK"
+    ]
+  }
+}

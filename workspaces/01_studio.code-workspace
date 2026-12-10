@@ -1,0 +1,19 @@
+{
+  "folders": [
+    { "name": "01_上位机_Studio [环境: msdk]", "path": "../apps/studio" },
+    { "name": "共享硬件与安全限位_Hardware", "path": "../hardware" },
+    { "name": "视觉课程插件_MyCourses", "path": "../tutorials/my_courses" },
+    { "name": "文档与防错底座_SharedDocs", "path": "../docs" }
+  ],
+  "settings": {
+    "window.title": "[01 上位机 Studio | 环境: msdk] ${activeEditorShort}",
+    "python.defaultInterpreterPath": "C:\\AGY\\Miniconda3\\envs\\msdk\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.analysis.extraPaths": [
+      "C:\\Robotic",
+      "C:\\Robotic\\apps",
+      "C:\\Robotic\\tutorials\\vendor_sdk\\Alicia-M-SDK",
+      "C:\\Robotic\\tutorials\\vendor_sdk\\Alicia-D-SDK"
+    ]
+  }
+}

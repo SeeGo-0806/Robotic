@@ -1,0 +1,14 @@
+# 目标抓取 YOLO11-Seg 远程 RTX 5070 Ti 提交参数说明（供 zzz_grasp_workflow.ps1 与 Web 模板复用）
+
+job_template:
+  name: "grasp_yolo11_seg_5070ti"
+  ubuntu_env: "conda:train5070_yolo"
+  code_dir: "C:/Robotic/projects/grasp/02_model_training"
+  dataset_local_base: "C:/Robotic/projects/grasp/01_data_collection/processed"
+  deploy_models_local_dir: "C:/Robotic/projects/grasp/03_inference_deploy/models"
+  command: >
+    python scripts/train_yolo11_seg.py
+    --data "$ZZZ_DATA_DIR/dataset.yaml"
+    --config configs/yolo11_seg_rtx5070ti.yaml
+    --run-name "${RUN_NAME}"
+    --output-dir "$ZZZ_OUTPUT_DIR"
