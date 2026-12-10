@@ -35,26 +35,26 @@ calibration_anchors:
 wrist_camera:
   model: Intel RealSense D405
   mount_link: link6
-  calibrated: false
-  calibration_method: bracket_estimate
-  calibration_rmse_mm: 0.0
+  calibrated: true
+  calibration_method: lesson02c_horaud
+  calibration_rmse_mm: 4.03
   pos_in_link6_m:
-  - -0.055
-  - 0.0
-  - 0.075
+  - -0.06407
+  - 0.0083
+  - 0.05767
   T_link6_cam_cv:
-  - - 0.0
-    - 0.96
-    - 0.28
-    - -0.055
-  - - -1.0
-    - 0.0
-    - 0.0
-    - 0.0
-  - - 0.0
-    - -0.28
-    - 0.96
-    - 0.075
+  - - 0.020955
+    - 0.850812
+    - 0.525052
+    - -0.064074
+  - - -0.999775
+    - 0.016171
+    - 0.013698
+    - 0.008302
+  - - 0.003164
+    - -0.525221
+    - 0.85096
+    - 0.05767
   - - 0.0
     - 0.0
     - 0.0
@@ -67,7 +67,7 @@ end_effector:
   finger_pad_thickness_mm: 2.4
   fk_verified: true
   fk_max_pos_diff_mm: 0.0
-active_workspace: scan_plane_40_-4
+active_workspace: default_mat
 workspaces:
   default_mat:
     label: 默认主作业垫 (Default)

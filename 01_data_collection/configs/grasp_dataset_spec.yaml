@@ -1,0 +1,34 @@
+# D405 桌面目标抓取数据集采集与划分规范
+# 提示：开始采集前，请把 classes 改成你桌面上实际选定的 2~4 类小物件（纯英文小写）
+
+dataset_name: "20261210_grasp_v1"
+
+classes:
+  0: "block"      # 示例：积木/小方块
+  1: "pen"        # 示例：马克笔/细长工具
+  2: "cap"        # 示例：瓶盖/小圆盒
+  3: "stone"      # 示例：小石头/小摆件
+
+camera:
+  model: "Intel RealSense D405"
+  width: 640
+  height: 480
+  fps: 30
+  save_aligned_depth_npy: true   # 同步保存对齐深度 .npy，方便离线回放 3D 抓取计算
+  min_frame_diff_mad: 6.0        # 帧差防重阈值（像素平均绝对差 < 6.0 提醒你先挪动物体再拍）
+
+capture_targets:
+  recommended_total_images: 280
+  height_ratio:
+    high_32_42cm: 0.55           # 高空扫描视角
+    low_12_18cm: 0.45            # 近距 Look-Again 精瞄视角
+  empty_background_ratio: 0.10   # 纯背景/无关杂物负样本占比（降误报！）
+  min_sessions: 6                # 建议分 >= 6 个独立 Session 采集，防止划分数据泄露
+
+split:
+  seed: 42
+  group_by: "session_id"         # 严格按 Session 分组划分，绝不把同批次连拍拆进 Train 和 Val
+  ratios:
+    train: 0.70
+    val: 0.15
+    test: 0.15

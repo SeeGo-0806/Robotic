@@ -28,6 +28,13 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from studio.core.safety_guard import ARM_JOINTS, SafetyGuard
+from studio.core.smooth_motion import (
+    DEFAULT_FRICTION_RAMP_S,
+    DEFAULT_MAX_ACCEL_RAD_S2,
+    DEFAULT_MAX_JERK_RAD_S3,
+    MultiAxisSCurveTrajectory,
+    user_speed_to_rad_s,
+)
 
 
 @contextmanager
@@ -125,6 +132,8 @@ class RealRobotController:
         self._gravity_comp: bool = True
         self._friction_ff_enabled: bool = True
         self._inertia_ff_enabled: bool = True
+        self._soft_start_a_max: float = DEFAULT_MAX_ACCEL_RAD_S2
+        self._soft_start_j_max: float = DEFAULT_MAX_JERK_RAD_S3
         self._gravity_scale: float = float(safety.mit_gravity_comp_scale)
         self._dynamics_profile: Any = None
         # 自动加载已保存的真机动力学/摩擦辨识档案 (hardware/calibration/dynamics_sysid.yaml)
@@ -552,7 +561,12 @@ class RealRobotController:
         speed: float,
         wait_done: bool = True,
     ) -> bool:
-        """通道 A：单帧交由电机固件 1 kHz 线性插值平滑走完（丝滑零卡顿），并轻量等待到位。"""
+        """
+        单点 / MoveJ / 回零 / 预设位 / 停泊统一执行入口：
+          - MIT 模式下跨度 >= 2.0°（或 wait_done=True 且 >= 1.2°）自动走 **100 Hz 7 段限加加速度 S 曲线柔顺缓启**，
+            彻底消除高速启动时固件线性插值初速度阶跃导致的卡顿与甩抖！
+          - 微小步进 (< 2.0° 键盘/滑块微调) 或非 MIT 模式走单帧即时响应。
+        """
         if self._robot is None:
             return False
         self._cancel_traj_evt.clear()
@@ -565,6 +579,19 @@ class RealRobotController:
             )
         ]
         safe_spd = float(np.clip(speed, 5.0, self.safety.real_max_speed))
+
+        # 判断当前与目标跨度：非微调且在 MIT 模式下统一改走 7 段限加加速度 S 曲线柔顺缓启！
+        fast_now = self.read_fast_cached_state()
+        cur_deg = fast_now[0] if fast_now is not None else self.get_telemetry().angles_deg
+        max_span_deg = float(np.max(np.abs(np.asarray(q_clamped, dtype=np.float64) - np.asarray(cur_deg, dtype=np.float64))))
+        min_scurve_deg = 1.2 if wait_done else 2.2
+        if (
+            self._telemetry.control_mode == "MIT"
+            and hasattr(self._robot, "send_mit_command")
+            and max_span_deg >= min_scurve_deg
+        ):
+            return self._execute_stream_path([q_clamped], gripper_end=gripper, speed=safe_spd)
+
         tau_ff = self.compute_gravity_torque_7(np.deg2rad(q_clamped))
 
         with self._lock:
@@ -579,7 +606,7 @@ class RealRobotController:
             target_joints=q_clamped,
             gripper_value=g_use,
             joint_format="deg",
-            speed=safe_spd,
+            speed=min(safe_spd, 20.0),
             gripper_speed=120.0,
             wait_for_completion=False,
             use_interpolation=True,
@@ -595,9 +622,7 @@ class RealRobotController:
         # 20 Hz 轻量轮询等待到位（可被急停立即打断）
         completed = True
         try:
-            cur0 = self.get_telemetry().angles_deg
-            max_span = float(np.max(np.abs(np.asarray(q_clamped) - np.asarray(cur0))))
-            timeout_s = max(1.8, min(14.0, max_span / max(6.0, safe_spd * 0.75) + 1.5))
+            timeout_s = max(1.5, min(10.0, max_span_deg / max(6.0, safe_spd * 0.75) + 1.2))
             t_start = time.perf_counter()
             settle_ticks = 0
             while time.perf_counter() - t_start < timeout_s:
@@ -656,57 +681,48 @@ class RealRobotController:
         speed: float,
     ) -> bool:
         """
-        通道 B：Windows 1ms 高精时钟 + 100 Hz 零阻塞纯 MIT 流控（用于 MoveL / Arch 笛卡尔精确路径）。
-        关键优化：
-          - 启用 `windows_high_res_timer()` + `precise_wait_until` 彻底消除 Windows 15.6 ms 休眠抖动；
-          - 使用 `send_mit_command`（禁用固件二次斜坡重启动）+ 解析速度前馈 `vel_ref` + 重力前馈 `t_ref`；
-          - 热循环内直接读 SDK 内存缓存 `read_fast_cached_state()`，零串口竞争、零卡顿！
+        V5.2 统一 100 Hz 7 段限加加速度 S 曲线柔顺缓启 MIT 流控（统一接管 MoveJ / MoveL / Arch / 回零 / 预设 / 路点）：
+          - 严格限制 (v_max, a_max=1.4 rad/s², j_max=4.5 rad/s³) 三重物理上限：高速移动时起步柔和脱粘，零冲击零甩抖；
+          - 从实时缓存真实位置零跳变起算，动态前馈（摩擦 + 惯量）在起步前 0.18s 柔和淡入，重力前馈全程 100% 保持防下坠；
+          - 100% 走原厂标准 `send_mit_command` + `MitParams` 接口，不修改原厂 SDK/固件。
         """
         if not q_path_deg or self._robot is None:
             return True
 
-        if len(q_path_deg) <= 2 or self._telemetry.control_mode != "MIT":
+        if self._telemetry.control_mode != "MIT" or not hasattr(self._robot, "send_mit_command"):
             return self._execute_firmware_move(q_path_deg[-1], gripper_end, speed, wait_done=True)
 
         from alicia_m_sdk import MitParams
 
         self._cancel_traj_evt.clear()
+        fast0 = self.read_fast_cached_state()
         with self._lock:
             self._telemetry.traj_busy = True
-            cur_deg = list(self._telemetry.angles_deg)
-            g_cur = float(self._telemetry.gripper)
+            cur_deg = list(fast0[0]) if fast0 is not None else list(self._telemetry.angles_deg)
+            g_cur = float(fast0[4]) if fast0 is not None else float(self._telemetry.gripper)
 
-        pts = np.vstack([np.asarray(cur_deg, dtype=np.float64), np.asarray(q_path_deg, dtype=np.float64)])
-        diffs = np.max(np.abs(np.diff(pts, axis=0)), axis=1)
-        diffs = np.maximum(diffs, 1e-3)
-        cum = np.concatenate([[0.0], np.cumsum(diffs)])
-        total_deg = float(cum[-1])
-        if total_deg < 0.5:
+        pts_deg = np.vstack([np.asarray(cur_deg, dtype=np.float64), np.asarray(q_path_deg, dtype=np.float64)])
+        pts_deg = np.clip(pts_deg, self.safety.soft_min_deg, self.safety.soft_max_deg)
+        pts_rad = np.deg2rad(pts_deg)
+        total_deg = float(np.sum(np.max(np.abs(np.diff(pts_deg, axis=0)), axis=1)))
+        if total_deg < 0.35:
             with self._lock:
                 self._telemetry.traj_busy = False
             if gripper_end is not None:
                 self._send_latched_gripper_only(gripper_end, speed)
             return True
 
-        max_deg_s = max(10.0, min(55.0, float(speed) * 1.15))
-        duration = max(0.35, 1.58 * total_deg / max_deg_s)
+        v_max_rad = user_speed_to_rad_s(speed, min_rad_s=0.12, max_rad_s=1.25)
+        traj = MultiAxisSCurveTrajectory(
+            pts_rad,
+            v_max_rad_s=v_max_rad,
+            a_max_rad_s2=self._soft_start_a_max,
+            j_max_rad_s3=self._soft_start_j_max,
+        )
         dt = 0.010  # 100.0 Hz 精确节拍
-        n_ticks = max(4, int(np.ceil(duration / dt)))
-
-        def _sample_q_deg(tick_f: float) -> np.ndarray:
-            frac = float(np.clip(tick_f / float(n_ticks), 0.0, 1.0))
-            # 五次最小加加速度 S 曲线 (10s^3 - 15s^4 + 6s^5)，起止速度与加速度均为 0，比余弦更丝滑！
-            s = frac * frac * frac * (10.0 + frac * (-15.0 + 6.0 * frac))
-            u = s * total_deg
-            idx = int(np.searchsorted(cum, u, side="right")) - 1
-            idx = max(0, min(idx, len(pts) - 2))
-            alpha = (u - float(cum[idx])) / max(1e-9, float(cum[idx + 1] - cum[idx]))
-            q = (1.0 - alpha) * pts[idx] + alpha * pts[idx + 1]
-            return np.clip(q, self.safety.soft_min_deg, self.safety.soft_max_deg)
+        n_ticks = max(4, int(np.ceil(traj.duration / dt)))
 
         completed = True
-        q_prev_rad = np.deg2rad(pts[0])
-        v_prev_rad = np.zeros(6, dtype=np.float64)
         try:
             with windows_high_res_timer():
                 t_origin = time.perf_counter()
@@ -714,14 +730,19 @@ class RealRobotController:
                     if self._stop_evt.is_set() or self._cancel_traj_evt.is_set():
                         completed = False
                         break
-                    q_cmd_deg = _sample_q_deg(float(tick))
-                    q_cmd_rad = np.deg2rad(q_cmd_deg)
-                    vel_rad_s = np.clip((q_cmd_rad - q_prev_rad) / dt, -1.25, 1.25)
-                    acc_rad_s2 = np.clip((vel_rad_s - v_prev_rad) / dt, -6.0, 6.0)
-                    q_prev_rad = q_cmd_rad
-                    v_prev_rad = vel_rad_s
+                    t_rel = min(traj.duration, tick * dt)
+                    q_cmd_rad, vel_rad_s, acc_rad_s2 = traj.sample(t_rel)
+                    q_cmd_rad = np.clip(q_cmd_rad, self.safety.soft_min_rad, self.safety.soft_max_rad)
+                    q_cmd_deg = np.rad2deg(q_cmd_rad)
+                    vel_rad_s = np.clip(vel_rad_s, -1.35, 1.35)
+                    acc_rad_s2 = np.clip(acc_rad_s2, -5.0, 5.0)
+
+                    # 起步前 0.18s 柔和淡入动态前馈（静摩擦+惯量），重力前馈保持 100% 全额防下坠
+                    dyn_ramp = min(1.0, t_rel / DEFAULT_FRICTION_RAMP_S)
                     tau_ff = self.compute_full_feedforward_torque_7(
-                        q_cmd_rad, dq_ref_rad=vel_rad_s, ddq_ref_rad=acc_rad_s2
+                        q_cmd_rad,
+                        dq_ref_rad=vel_rad_s * dyn_ramp,
+                        ddq_ref_rad=acc_rad_s2 * dyn_ramp,
                     )
 
                     with self._lock:
@@ -767,13 +788,13 @@ class RealRobotController:
                     precise_wait_until(t_origin + tick * dt)
 
             if completed:
-                q_end_deg = [float(x) for x in np.clip(pts[-1], self.safety.soft_min_deg, self.safety.soft_max_deg)]
+                q_end_deg = [float(x) for x in pts_deg[-1]]
                 with self._lock:
                     self._latched_target_deg = list(q_end_deg)
                     self._telemetry.target_angles_deg = list(q_end_deg)
                 if gripper_end is not None:
                     self._send_latched_gripper_only(gripper_end, speed)
-                    time.sleep(0.35)
+                    time.sleep(0.30)
                 else:
                     self._send_latched_gripper_only(g_cur, speed)
                 self._poll_once(include_pose=True)

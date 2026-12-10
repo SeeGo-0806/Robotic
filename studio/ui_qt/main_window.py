@@ -2395,14 +2395,16 @@ class AliciaStudioV4Window(QMainWindow):
         spd = min(float(self.speed_slider.value()), self.safety.real_max_speed)
         port = self.port_cb.currentText().strip() or "COM9"
         ws = self.ws_mgr.get_active()
-        script = f'''"""Alicia-M V4.1 安全真机部署脚本（目标角锁存防下坠 + 逐关节 MIT + 安全停泊）"""
+        script = f'''"""Alicia-M V5.2 安全真机部署脚本（7段限加加速度 S 曲线柔顺缓启 + SysID 全物理前馈 + 安全停泊）"""
 from __future__ import annotations
 import argparse, sys
 import numpy as np
 
 sys.path.insert(0, r"C:\\Robotic")
 import alicia_m_sdk
-from studio.core.safety_guard import SafetyGuard
+from studio.calibration.dynamics_sysid import DynamicsProfileManager
+from studio.core.safety_guard import ARM_JOINTS, SafetyGuard
+from studio.core.smooth_motion import stream_scurve_on_alicia_robot
 from studio.core.trajectory_planner import TrajectoryPlanner
 from studio.sim.scene_builder import build_workbench_model
 
@@ -2420,8 +2422,12 @@ def main():
     safety = SafetyGuard.load()
     safety.apply_workspace_bounds("{ws.zone_id}", WORKSPACE["label"], WORKSPACE["x_min"], WORKSPACE["x_max"], WORKSPACE["y_min"], WORKSPACE["y_max"], WORKSPACE["z_table_m"], WORKSPACE["z_clearance_m"])
     model, data = build_workbench_model()
+    dof_cols = [int(model.joint(j).dofadr[0]) for j in ARM_JOINTS]
     planner = TrajectoryPlanner(model, safety)
-    with alicia_m_sdk.create_robot(port=args.port) as robot:
+    dyn_prof = DynamicsProfileManager().get_active()
+    ff_fn = (lambda q, dq, ddq: dyn_prof.compute_feedforward_torque_7(model, data, dof_cols, q, dq, ddq)) if (dyn_prof and dyn_prof.calibrated) else None
+
+    with alicia_m_sdk.create_robot(port=args.port, extended_polling=True) as robot:
         if robot.control_mode.value == "mit":
             robot.initialize_mit_gains(kp=MIT_KP, kd=MIT_KD, torque=ZERO, vel_ref=ZERO)
         try:
@@ -2432,10 +2438,9 @@ def main():
                 res = planner.plan_cartesian(q_cur, wp["xyz"], mode=mode, arch_clearance_m=wp.get("arch_h", 0.05)) if mode in ("MoveL", "Arch") else planner.plan_joint_sync(q_cur, np.deg2rad(wp["joints_deg"]))
                 if not res.ok:
                     raise RuntimeError(f"WP#{{i}} 安全拦截: {{res.reason}}")
-                q_end = np.rad2deg(res.q_path_rad[-1]).tolist()
-                robot.set_robot_state(target_joints=q_end, gripper_value=wp["gripper"], joint_format="deg", speed=SAFE_SPEED, wait_for_completion=True, kp=MIT_KP, kd=MIT_KD, torque=ZERO, vel_ref=ZERO)
+                stream_scurve_on_alicia_robot(robot, res.q_path_rad, speed=SAFE_SPEED, kp7=MIT_KP, kd7=MIT_KD, gripper_end=wp["gripper"], ff_fn=ff_fn)
         finally:
-            robot.set_robot_state(target_joints=safety.safe_park_joints_deg, gripper_value=900.0, joint_format="deg", speed=15.0, wait_for_completion=True, kp=MIT_KP, kd=MIT_KD, torque=ZERO, vel_ref=ZERO)
+            stream_scurve_on_alicia_robot(robot, [np.deg2rad(safety.safe_park_joints_deg)], speed=16.0, kp7=MIT_KP, kd7=MIT_KD, gripper_end=900.0, ff_fn=ff_fn)
 
 if __name__ == "__main__":
     main()

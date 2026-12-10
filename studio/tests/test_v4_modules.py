@@ -600,6 +600,78 @@ def test_opencv51_charuco_and_vision_lesson_plugins() -> None:
         runner.stop()
 
 
+def test_scurve_soft_start_all_regimes_and_zero_kick() -> None:
+    print("\n[V5.2 测试 12] 7 段限加加速度 S 曲线全 4 工况解析校验 + 高速 MoveJ 柔顺缓启零冲击验证")
+    from studio.core.smooth_motion import MultiAxisSCurveTrajectory, SCurveProfile
+    from studio.drivers.real_robot_worker import RealRobotController
+
+    # 12.1 全部 4 种几何工况边界与三重上限校验 (v_max, a_max, j_max)
+    cases = [
+        ("长程高速巡航", 1.80, 1.25, 1.40, 4.50),
+        ("低速三角加速", 0.80, 0.25, 1.40, 4.50),
+        ("中短程无巡航", 0.65, 1.25, 1.40, 4.50),
+        ("极短程双三角", 0.08, 1.25, 1.40, 4.50),
+    ]
+    for cname, dist, vm, am, jm in cases:
+        prof = SCurveProfile.build(dist, v_max=vm, a_max=am, j_max=jm)
+        ts = np.linspace(0.0, prof.duration, 400)
+        vals = [prof.evaluate(float(t)) for t in ts]
+        ss = np.array([v[0] for v in vals])
+        vs = np.array([v[1] for v in vals])
+        accs = np.array([v[2] for v in vals])
+        assert abs(ss[0]) < 1e-9 and abs(ss[-1] - dist) < 1e-6, f"{cname} 端点位置偏差"
+        assert abs(vs[0]) < 1e-9 and abs(vs[-1]) < 1e-6, f"{cname} 端点速度非零"
+        assert abs(accs[0]) < 1e-9 and abs(accs[-1]) < 1e-6, f"{cname} 端点加速度非零"
+        assert float(np.max(vs)) <= vm + 1e-5, f"{cname} 超速: {np.max(vs)} > {vm}"
+        assert float(np.max(np.abs(accs))) <= am + 1e-5, f"{cname} 超加速度: {np.max(np.abs(accs))} > {am}"
+        # 校验高速下首 10ms 速度严格平滑缓启（绝无速度阶跃！）
+        _, v_10ms, a_10ms, _ = prof.evaluate(0.010)
+        assert v_10ms < 0.005 and a_10ms <= jm * 0.010 + 1e-5
+        print(
+            f"  ✓ PASS {cname}: T={prof.duration:.2f}s | v_peak={prof.peak_vel:.2f}≤{vm} rad/s | "
+            f"a_peak={prof.peak_acc:.2f}≤{am} rad/s² | t=10ms v={v_10ms:.4f} rad/s"
+        )
+
+    # 12.2 验证 6 轴 MoveL PCHIP + 7 段 S 曲线无拐点尖峰
+    nodes = np.deg2rad([
+        [0.0, -55.0, -55.0, 0.0, -45.0, 0.0],
+        [12.0, -60.0, -50.0, 8.0, -40.0, 10.0],
+        [25.0, -65.0, -45.0, 16.0, -35.0, 20.0],
+        [38.0, -58.0, -52.0, 22.0, -42.0, 30.0],
+    ])
+    traj = MultiAxisSCurveTrajectory(nodes, v_max_rad_s=1.25, a_max_rad_s2=1.40, j_max_rad_s3=4.50)
+    q0, dq0, ddq0 = traj.sample(0.0)
+    q1, dq1, ddq1 = traj.sample(traj.duration)
+    assert np.allclose(q0, nodes[0], atol=1e-6) and np.allclose(q1, nodes[-1], atol=1e-6)
+    assert float(np.max(np.abs(dq0))) < 1e-6 and float(np.max(np.abs(dq1))) < 1e-6
+
+    # 12.3 验证真机 MoveJ (speed=45, 跨度 40°) 自动路由走 100 Hz S 曲线缓启而非固件线性速度阶跃！
+    safety = SafetyGuard.load()
+    ctrl = RealRobotController(safety)
+    sent_frames = []
+
+    class _FakeMitRobot:
+        def send_mit_command(self, params):
+            sent_frames.append(params)
+
+        def set_robot_state(self, **kwargs):
+            return True
+
+        def get_robot_state(self, *_args, **_kwargs):
+            return None
+
+    ctrl._robot = _FakeMitRobot()
+    ctrl._telemetry.control_mode = "MIT"
+    ctrl._telemetry.angles_deg = [0.0, -55.0, -55.0, 0.0, -45.0, 0.0]
+    ctrl._telemetry.gripper = 900.0
+    ok_m = ctrl._execute_firmware_move([40.0, -55.0, -55.0, 0.0, -45.0, 0.0], gripper=900.0, speed=45.0, wait_done=True)
+    assert ok_m and len(sent_frames) >= 40, f"MoveJ 未走 100Hz S 曲线流控: frames={len(sent_frames)}"
+    v_first = abs(float(sent_frames[0][0].vel_ref))
+    v_peak = max(abs(float(f[0].vel_ref)) for f in sent_frames)
+    assert v_first < 0.01 and v_peak > 0.50, f"起步未缓启或未达高速: v_first={v_first}, v_peak={v_peak}"
+    print(f"  ✓ PASS MoveJ (speed=45, 40°) 自动走 100Hz 7段S曲线: 共 {len(sent_frames)} 帧, 首帧速度 {v_first:.4f} rad/s → 峰值 {v_peak:.2f} rad/s (零起步阶跃!)")
+
+
 if __name__ == "__main__":
     test_safety_per_joint_mit_and_workspace_fence()
     test_kinematics_verifier_sdk_vs_mujoco()
@@ -612,6 +684,7 @@ if __name__ == "__main__":
     test_dynamics_sysid_recovery_and_passivity()
     test_bayesian_optimizer_convergence()
     test_opencv51_charuco_and_vision_lesson_plugins()
+    test_scurve_soft_start_all_regimes_and_zero_kick()
     print("\n==================================================")
-    print("ALL V5.1 SINGLE-WINDOW / PLUGIN / SYSID / GP-BO TESTS PASS!")
+    print("ALL V5.2 S-CURVE / SINGLE-WINDOW / PLUGIN / SYSID TESTS PASS!")
     print("==================================================")

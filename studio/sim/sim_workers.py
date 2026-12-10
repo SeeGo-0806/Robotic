@@ -260,59 +260,49 @@ def solve_mocap_drag_ik(
 
 
 class _SyncTrajectoryRunner:
-    """500 Hz 严格 6 轴时间同步轨迹执行器（余弦 S 曲线加减速，零端速无顿挫）。"""
+    """500 Hz 严格 6 轴时间同步 7 段限加加速度 S 曲线执行器（与真机 1:1 共享 smooth_motion 动力学曲线）。"""
 
     def __init__(self) -> None:
         self.active = False
-        self.q_nodes: Optional[np.ndarray] = None
-        self.cum_u: Optional[np.ndarray] = None
-        self.total_u: float = 0.0
+        self.traj: Optional[Any] = None
         self.duration: float = 0.0
         self.elapsed: float = 0.0
         self.mode: str = "MoveL"
 
     def load(self, q_path_rad: List[np.ndarray], max_vel_rad_s: float, mode: str = "MoveL") -> None:
+        from studio.core.smooth_motion import (
+            DEFAULT_MAX_ACCEL_RAD_S2,
+            DEFAULT_MAX_JERK_RAD_S3,
+            MultiAxisSCurveTrajectory,
+        )
+
         pts = np.asarray(q_path_rad, dtype=np.float64)
         if pts.ndim != 2 or len(pts) < 2:
             self.active = False
             return
-        diffs = np.max(np.abs(np.diff(pts, axis=0)), axis=1)
-        diffs = np.maximum(diffs, 1e-4)
-        cum = np.concatenate([[0.0], np.cumsum(diffs)])
-        total_u = float(cum[-1])
-        v_lim = max(0.25, float(max_vel_rad_s))
-        scale = 1.75 if mode in ("MoveL", "Arch") else 1.58
-        duration = max(0.20, scale * total_u / v_lim)
-
-        self.q_nodes = pts
-        self.cum_u = cum
-        self.total_u = total_u
-        self.duration = duration
+        v_lim = max(0.20, float(max_vel_rad_s))
+        self.traj = MultiAxisSCurveTrajectory(
+            pts,
+            v_max_rad_s=v_lim,
+            a_max_rad_s2=DEFAULT_MAX_ACCEL_RAD_S2,
+            j_max_rad_s3=DEFAULT_MAX_JERK_RAD_S3,
+        )
+        self.duration = self.traj.duration
         self.elapsed = 0.0
         self.mode = mode
-        self.active = True
+        self.active = self.duration > 1e-5
 
     def clear(self) -> None:
         self.active = False
-        self.q_nodes = None
-        self.cum_u = None
+        self.traj = None
 
     def step(self, dt: float) -> Optional[np.ndarray]:
-        if not self.active or self.q_nodes is None or self.cum_u is None:
+        if not self.active or self.traj is None:
             return None
         self.elapsed += dt
-        frac = min(1.0, self.elapsed / self.duration)
-        s = 0.5 * (1.0 - float(np.cos(np.pi * frac)))
-        u = s * self.total_u
-
-        idx = int(np.searchsorted(self.cum_u, u, side="right")) - 1
-        idx = max(0, min(idx, len(self.q_nodes) - 2))
-        u0, u1 = float(self.cum_u[idx]), float(self.cum_u[idx + 1])
-        alpha = (u - u0) / max(1e-9, u1 - u0)
-        q_now = (1.0 - alpha) * self.q_nodes[idx] + alpha * self.q_nodes[idx + 1]
-
-        if frac >= 1.0:
-            q_now = self.q_nodes[-1].copy()
+        q_now, _, _ = self.traj.sample(min(self.elapsed, self.duration))
+        if self.elapsed >= self.duration:
+            q_now = self.traj.pts[-1].copy()
             self.active = False
         return q_now
 

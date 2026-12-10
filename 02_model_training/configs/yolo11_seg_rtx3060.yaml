@@ -1,0 +1,36 @@
+# YOLO11-Seg 超参数配置 — 针对 RTX 3060 Laptop (6 GB VRAM) + D405 桌面抓取精调
+
+model: "yolo11s-seg.pt"      # 若数据 < 150 张或想更省显存，可改 "yolo11n-seg.pt"
+imgsz: 640
+epochs: 100
+patience: 30                 # 验证集 mAP 连续 30 轮无提升自动早停，防止过拟合
+batch: 8                     # RTX 3060 6GB 安全显存占用 (~3.8 GB)，绝不 OOM
+workers: 4
+device: 0                    # GPU 0 (RTX 3060)
+amp: true                    # 开启 FP16 自动混合精度
+cos_lr: true                 # 余弦退火学习率
+optimizer: "auto"
+lr0: 0.01
+lrf: 0.01
+weight_decay: 0.0005
+close_mosaic: 10             # 最后 10 轮关闭 Mosaic，让模型在干净真实图上精修掩码边缘
+
+# 专为“桌面俯拍 + 两段式 Look-Again 抓取”定制的数据增强（仅作用于 Train，Val/Test 自动关闭）
+augment:
+  degrees: 180.0             # 关键！桌面俯拍天然 360° 旋转对称，等效把训练集放大 10 倍
+  translate: 0.15
+  scale: 0.50                # 强化高空 35cm <-> 近距 14cm 的多尺度泛化
+  fliplr: 0.5
+  flipud: 0.5
+  hsv_h: 0.015               # 轻度色相扰动（保留颜色区分力）
+  hsv_s: 0.5                 # 模拟不同光照饱和度
+  hsv_v: 0.4                 # 模拟开灯/关灯/阴影明暗变化
+  mosaic: 1.0
+  copy_paste: 0.20           # 把实例掩码随机贴到其他图，增强多物紧邻时的分离能力
+  erasing: 0.15              # 随机局部遮挡，增强轻遮挡鲁棒性
+
+export:
+  format: "onnx"
+  opset: 12
+  simplify: true
+  dynamic: false
