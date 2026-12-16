@@ -106,7 +106,7 @@ if ((Test-Path $sshCfg) -and ((Get-Content $sshCfg -Raw -Encoding UTF8) -match "
 
 if ($TestSsh -and $hasAlias) {
     Write-Host "[INFO] 正在测试免密 SSH 连通性与 5070 Ti GPU 状态..." -ForegroundColor Cyan
-    $gpuOut = & ssh -o BatchMode=yes -o ConnectTimeout=5 $HostAlias "nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total --format=csv,noheader" 2>&1
+    $gpuOut = & ssh -n -o BatchMode=yes -o ConnectTimeout=8 $HostAlias "nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total --format=csv,noheader" 2>&1
     if ($LASTEXITCODE -eq 0) {
         Write-Host "[OK]   SSH 免密直连成功！远端 GPU: $gpuOut" -ForegroundColor Green
     } else {

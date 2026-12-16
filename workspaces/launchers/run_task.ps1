@@ -87,8 +87,8 @@ switch ($Task) {
         & $MsdkPy (Join-Path $RoboticRoot "projects\grasp\03_inference_deploy\scripts\run_grasp_pipeline.py") --dry-run @ExtraArgs
     }
     "zzz-check" {
-        Show-Banner "远程 Ubuntu RTX 5070 Ti (ZZZ) 联机体检" "全局 zzz CLI"
-        & powershell -ExecutionPolicy Bypass -File (Join-Path $RoboticRoot "remote_train\scripts\sync_check.ps1")
+        Show-Banner "远程 Ubuntu RTX 5070 (ZZZ) 全链路联机体检" "全局 zzz CLI + Gullix + SSH"
+        & powershell -ExecutionPolicy Bypass -File (Join-Path $RoboticRoot "remote_train\scripts\sync_check.ps1") -TestSsh
     }
     "env-check" {
         Show-Banner "检查本机 3 套环境健康状态" "msdk + grasp_train + zzz"

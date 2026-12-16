@@ -30,3 +30,24 @@
 - 数据集（`raw/`、`processed/`）、权重（`checkpoints/`、`models/`、`*.pt`、`*.onnx`）、运行日志（`runtime_logs/`）、原厂 SDK（`tutorials/vendor_sdk/`）和本机远程密钥（`remote_train/configs/*.local.yaml`）**严禁提交进 Git**。
 - 新建或修改 `.bat` 批处理脚本必须使用 **GBK (CP936) 编码 + CRLF (`\r\n`)**。
 - 每次完成数据采集、训练或部署迭代，同步更新 `C:\Robotic\docs\experiment_log.md`。
+
+## 4. 远程 RTX 5070 (`ZZZ-RTX5070`) 联机训练规范（任何 AI 对话通用）
+
+本仓库已与远程 Ubuntu 24.04 + **RTX 5070 (12 GB Blackwell, CUDA 12.8)** 主机（节点名 `ZZZ-RTX5070`，用户 `uzz`，大容量存储 `/data/zzz-train-storage`）完成三层联机（Gullix TCP 映射 `127.0.0.1:2222` SSH + `127.0.0.1:8765` `zzz-train`，零局域网暴露；Tailscale 作为可选自动重连备选）。
+
+当用户在**任意新对话**中要求“把这个小训练/脚本丢到 5070 跑一下”时，AI 必须直接复用以下标准入口，禁止重复造轮子或把 `C:\AGY\zzz-train` 源码复制进 `C:\Robotic`：
+
+1. **先查联机与环境**：
+   - `zzz status`（查 5070 显存/队列）与 `zzz envs`（查 Ubuntu 全部 Conda 环境，常见有 `conda:train5070_yolo`、`conda:carm-lerobot`、`conda:pytorch-learn`、`conda:roborender310`）；
+   - 全链路体检：`powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\sync_check.ps1 -TestSsh`；
+   - 若用户换了新 Wi-Fi 导致断连，提示其打开 Gullix 重连 `ZZZ#gullix_zzz` 并确认 `2222`/`8765` 映射（或双击 `workspaces\launchers\08_打开5070训练控制台_zzz.bat`）。
+2. **提交通用小训练/实验（推荐统一入口）**：
+   - 使用 `C:\Robotic\remote_train\scripts\run_remote_task.ps1`（自动体检 → 增量推数据集 → 提交单卡排队 → 跟随日志 → 自动拉回结果包；`-Detach` 可丢后台）；
+   - 远端训练脚本请通过环境变量 `$ZZZ_DATA_DIR` 读取数据集、通过 `$ZZZ_OUTPUT_DIR` 输出权重与图表。
+3. **机械臂目标抓取 YOLO11-Seg 专用流水线**：
+   - 使用 `C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1`（`-Action push-data | submit | pull`，拉回后自动把 `.onnx` 与 `_meta.json` 归位到 `projects/grasp/03_inference_deploy/models/`）；
+   - 注意远端显卡为 **12 GB 显存**，若 `yolo11m-seg` 遇显存不足将 batch 调整为 `8`–`12`。
+4. **SSH 运维与服务端更新**：
+   - 免密终端：`ssh zzz-5070ti`（非交互命令务必加 `ssh -n` 防止 Windows OpenSSH 挂起）；
+   - Ubuntu 节点健康自愈：`ssh -n zzz-5070ti "bash ~/zzz-train/check_5070_node.sh"`（也保留在 `remote_train/ubuntu/check_5070_node.sh`）；
+   - 更新远端 `zzz-train` 源码：`powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\deploy_zzz_via_ssh.ps1 -BindLoopback -StorageDir /data/zzz-train-storage -NodeName ZZZ-RTX5070 -UserService`。

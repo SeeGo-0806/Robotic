@@ -20,7 +20,10 @@ param(
     [string]$HostAlias = "zzz-5070ti",
     [string]$SourceDir = "C:\AGY\zzz-train",
     [string]$RemoteDir = "~/zzz-train",
+    [string]$StorageDir = "",
+    [string]$NodeName = "",
     [switch]$BindLoopback,
+    [switch]$UserService,
     [switch]$SkipInstall,
     [switch]$DryRun
 )
@@ -33,6 +36,12 @@ if ($HostAlias -notmatch '^[A-Za-z0-9._-]+$') {
 }
 if ($RemoteDir -notmatch '^[~/A-Za-z0-9._-]+$') {
     throw "非法的 RemoteDir: $RemoteDir（必须为纯英文无空格路径，如 ~/zzz-train）"
+}
+if ($StorageDir -and ($StorageDir -notmatch '^[/A-Za-z0-9._-]+$')) {
+    throw "非法的 StorageDir: $StorageDir（必须为纯英文无空格绝对路径，如 /data/zzz-train-storage）"
+}
+if ($NodeName -and ($NodeName -notmatch '^[A-Za-z0-9._-]+$')) {
+    throw "非法的 NodeName: $NodeName"
 }
 if (-not (Test-Path (Join-Path $SourceDir "server\main.py"))) {
     throw "未找到独立的 zzz-train 服务端源码: $SourceDir\server\main.py"
@@ -86,8 +95,12 @@ try {
     $sizeKB = [math]::Round((Get-Item $tmpTar).Length / 1KB, 1)
     Write-Host "[OK]  已生成干净部署包: $tmpTar ($sizeKB KB, 共 $($entries.Count) 个条目)" -ForegroundColor Green
 
-    $installFlag = ""
-    if ($BindLoopback) { $installFlag = " --bind-loopback" }
+    $installFlags = @()
+    if ($BindLoopback) { $installFlags += "--bind-loopback" }
+    if ($StorageDir)   { $installFlags += "--storage-dir $StorageDir" }
+    if ($NodeName)     { $installFlags += "--node-name $NodeName" }
+    if ($UserService)  { $installFlags += "--user-service" }
+    $installFlag = if ($installFlags.Count -gt 0) { " " + ($installFlags -join " ") } else { "" }
 
     if ($DryRun) {
         Write-Host "`n[DRY-RUN] 打包清单预览（前 25 条）:" -ForegroundColor Yellow
@@ -124,8 +137,12 @@ try {
         return
     }
 
-    Write-Host "[4/4] 正在远端执行 install_ubuntu.sh$installFlag（若 sudo 需要密码，请直接输入 Ubuntu 密码）..." -ForegroundColor Cyan
-    & ssh -t $HostAlias "cd $RemoteDir && ./deploy/install_ubuntu.sh$installFlag"
+    Write-Host "[4/4] 正在远端执行 install_ubuntu.sh$installFlag ..." -ForegroundColor Cyan
+    if ($UserService) {
+        & ssh $HostAlias "cd $RemoteDir && ./deploy/install_ubuntu.sh$installFlag"
+    } else {
+        & ssh -t $HostAlias "cd $RemoteDir && ./deploy/install_ubuntu.sh$installFlag"
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "远端 install_ubuntu.sh 执行失败，请查看上方日志。"
     }
