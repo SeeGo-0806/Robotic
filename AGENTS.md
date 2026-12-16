@@ -49,5 +49,5 @@
    - 注意远端显卡为 **12 GB 显存**，若 `yolo11m-seg` 遇显存不足将 batch 调整为 `8`–`12`。
 4. **SSH 运维与服务端更新**：
    - 免密终端：`ssh zzz-5070ti`（非交互命令务必加 `ssh -n` 防止 Windows OpenSSH 挂起）；
-   - Ubuntu 节点健康自愈：`ssh -n zzz-5070ti "bash ~/Robotic/remote_train/ubuntu/check_5070_node.sh"`；
+   - Ubuntu 节点健康自愈：`ssh -n zzz-5070ti "bash ~/zzz-train/check_5070_node.sh"`（也保留在 `remote_train/ubuntu/check_5070_node.sh`）；
    - 更新远端 `zzz-train` 源码：`powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\deploy_zzz_via_ssh.ps1 -BindLoopback -StorageDir /data/zzz-train-storage -NodeName ZZZ-RTX5070 -UserService`。

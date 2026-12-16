@@ -40,8 +40,10 @@ echo "[GPU]  $(nvidia-smi --query-gpu=name,driver_version,temperature.gpu,memory
 echo "[DISK] $(df -h / /data 2>/dev/null | awk 'NR>1 {printf "%s:%s可用(%s已用)  ", $6, $4, $5}')"
 
 # 2. 防休眠与用户 Linger（决定重启后不登录桌面能否自启）
-SLEEP_STATE="$(systemctl is-enabled sleep.target 2>/dev/null || echo unknown)"
-LINGER_STATE="$(loginctl show-user "${USER_NAME}" -p Linger --value 2>/dev/null || echo unknown)"
+SLEEP_STATE="$(systemctl is-enabled sleep.target 2>/dev/null || true)"
+SLEEP_STATE="${SLEEP_STATE:-unknown}"
+LINGER_STATE="$(loginctl show-user "${USER_NAME}" -p Linger --value 2>/dev/null || true)"
+LINGER_STATE="${LINGER_STATE:-unknown}"
 echo "[SYS]  防休眠(sleep.target)=${SLEEP_STATE} | 免登录常驻(Linger)=${LINGER_STATE}"
 if [[ "${LINGER_STATE}" != "yes" ]]; then
   echo "       [提示] 若希望重启 Ubuntu 后无需登录桌面就自动启动 zzz-train，可运行一次:"
