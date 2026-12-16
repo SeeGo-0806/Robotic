@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     通过 SSH 将独立远程训练平台 C:\AGY\zzz-train 干净部署到 Ubuntu 5070 Ti (~/zzz-train)
 .DESCRIPTION

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     配置本机 Windows 笔记本的 SSH Ed25519 密钥与 ~/.ssh/config 别名 (zzz-5070ti)
 .DESCRIPTION

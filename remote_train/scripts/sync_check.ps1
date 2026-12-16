@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     检查本机 zzz CLI、跨网通道 (Gullix / Tailscale)、SSH 与远程 Ubuntu 5070 Ti (ZZZ) 全链路状态
 .EXAMPLE
