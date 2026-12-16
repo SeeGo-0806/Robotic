@@ -1,42 +1,129 @@
-﻿<#
+<#
 .SYNOPSIS
-    检查本机 zzz CLI、Tailscale 以及远程 Ubuntu 5070 Ti (ZZZ) 联机状态
+    检查本机 zzz CLI、跨网通道 (Gullix / Tailscale)、SSH 与远程 Ubuntu 5070 Ti (ZZZ) 全链路状态
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\sync_check.ps1
+    powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\sync_check.ps1 -TestSsh
 #>
+param(
+    [string]$HostAlias = "zzz-5070ti",
+    [int]$GullixSshPort = 2222,
+    [int]$GullixZzzPort = 8765,
+    [switch]$TestSsh
+)
+
 $ErrorActionPreference = "Continue"
 
+function Test-LocalPort {
+    param([string]$TargetHost, [int]$TargetPort, [int]$TimeoutMs = 500)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect($TargetHost, $TargetPort, $null, $null)
+        $ok = $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
+        if ($ok -and $client.Connected) {
+            $client.EndConnect($iar)
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  Robotic 远程 RTX 5070 Ti (ZZZ) 联机环境体检" -ForegroundColor Cyan
+Write-Host "  Robotic 远程 RTX 5070 Ti (ZZZ) 全链路联机体检" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
-# 1. 检查 zzz CLI
+# 1. 检查 zzz CLI 与独立平台目录
 $zzzCmd = Get-Command zzz -ErrorAction SilentlyContinue
 if ($zzzCmd) {
-    Write-Host "[OK] zzz CLI 已全局就绪: $($zzzCmd.Source)" -ForegroundColor Green
+    Write-Host "[OK]   zzz CLI 已全局就绪: $($zzzCmd.Source)" -ForegroundColor Green
 } else {
-    Write-Host "[ERR] 未找到全局 zzz 命令！请运行：uv tool install -e C:\AGY\zzz-train\cli" -ForegroundColor Red
+    Write-Host "[ERR]  未找到全局 zzz 命令！请运行：uv tool install -e C:\AGY\zzz-train\cli" -ForegroundColor Red
     exit 1
 }
 
-# 2. 检查独立平台目录
 if (Test-Path "C:\AGY\zzz-train\server\main.py") {
-    Write-Host "[OK] 独立平台源码存在: C:\AGY\zzz-train" -ForegroundColor Green
+    Write-Host "[OK]   独立平台源码存在: C:\AGY\zzz-train" -ForegroundColor Green
 } else {
     Write-Host "[WARN] 未找到 C:\AGY\zzz-train 目录" -ForegroundColor Yellow
 }
 
-# 3. 检查 Tailscale
-$tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
-if ($tsCmd) {
-    Write-Host "[OK] Tailscale CLI 已安装，正在查看状态..." -ForegroundColor Green
-    & tailscale status 2>&1 | Select-Object -First 8
+# 2. 检查跨网通道层：Gullix 与 Tailscale
+Write-Host "`n--- [第 1 层] 跨网穿透通道 (Gullix / Tailscale) ---" -ForegroundColor Cyan
+
+$gullixProcs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'gullix' }
+if ($gullixProcs) {
+    $names = ($gullixProcs | Select-Object -ExpandProperty ProcessName -Unique) -join ", "
+    Write-Host "[OK]   Gullix 进程运行中: $names" -ForegroundColor Green
 } else {
-    Write-Host "[INFO] 本机暂未安装 Tailscale CLI（或未加入 PATH）；跨 Wi-Fi 联机前请按 C:\AGY\zzz-train\USER_GUIDE.md 安装 Tailscale。" -ForegroundColor Yellow
+    Write-Host "[INFO] 未检测到运行中的 Gullix 进程（如选用 Gullix，请从 https://2t2t.top/download.html 安装并启动）。" -ForegroundColor Yellow
 }
 
-# 4. 检查 zzz 登录配置与服务端连通性
-Write-Host "`n--- 尝试查询 ZZZ 服务端状态 (zzz status) ---" -ForegroundColor Cyan
-& zzz status 2>&1
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "`n[提示] 尚未配置或 ZZZ 服务端未开机。连接好 Tailscale 后执行：" -ForegroundColor Yellow
-    Write-Host "       zzz config --url http://<ZZZ的Tailscale_IP>:8765 --token <API_TOKEN>" -ForegroundColor White
+$sshPortOpen = Test-LocalPort -TargetHost "127.0.0.1" -TargetPort $GullixSshPort
+$zzzPortOpen = Test-LocalPort -TargetHost "127.0.0.1" -TargetPort $GullixZzzPort
+if ($sshPortOpen) {
+    Write-Host "[OK]   本机映射端口 127.0.0.1:$GullixSshPort (SSH 隧道) 已监听" -ForegroundColor Green
+} else {
+    Write-Host "[INFO] 本机 127.0.0.1:$GullixSshPort 未监听（如走 Gullix 服务共享，请将 Ubuntu:22 映射到此端口）" -ForegroundColor DarkGray
+}
+if ($zzzPortOpen) {
+    Write-Host "[OK]   本机映射端口 127.0.0.1:$GullixZzzPort (zzz-train) 已监听" -ForegroundColor Green
+} else {
+    Write-Host "[INFO] 本机 127.0.0.1:$GullixZzzPort 未监听（如走 Gullix 服务共享，请将 Ubuntu:8765 映射到此端口）" -ForegroundColor DarkGray
+}
+
+$tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+if ($tsCmd) {
+    Write-Host "[OK]   Tailscale CLI 已安装，状态摘要:" -ForegroundColor Green
+    & tailscale status 2>&1 | Select-Object -First 6
+} else {
+    Write-Host "[INFO] 未安装 Tailscale（若已用 Gullix 互联则无需安装）。" -ForegroundColor DarkGray
+}
+
+# 3. 检查 SSH 层
+Write-Host "`n--- [第 2 层] SSH 远程终端 ($HostAlias) ---" -ForegroundColor Cyan
+
+$sshDir = Join-Path $env:USERPROFILE ".ssh"
+$keyPath = Join-Path $sshDir "id_ed25519_zzz5070"
+$sshCfg = Join-Path $sshDir "config"
+
+if (Test-Path $keyPath) {
+    Write-Host "[OK]   专用 Ed25519 密钥已就绪: $keyPath" -ForegroundColor Green
+} else {
+    Write-Host "[INFO] 尚未生成专用密钥，可运行: remote_train\scripts\setup_ssh_client.ps1" -ForegroundColor Yellow
+}
+
+$hasAlias = $false
+if ((Test-Path $sshCfg) -and ((Get-Content $sshCfg -Raw -Encoding UTF8) -match "(?m)^Host\s+$([regex]::Escape($HostAlias))\b")) {
+    $hasAlias = $true
+    Write-Host "[OK]   ~/.ssh/config 已配置别名: $HostAlias" -ForegroundColor Green
+} else {
+    Write-Host "[INFO] ~/.ssh/config 尚未配置 Host $HostAlias" -ForegroundColor Yellow
+}
+
+if ($TestSsh -and $hasAlias) {
+    Write-Host "[INFO] 正在测试免密 SSH 连通性与 5070 Ti GPU 状态..." -ForegroundColor Cyan
+    $gpuOut = & ssh -o BatchMode=yes -o ConnectTimeout=5 $HostAlias "nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total --format=csv,noheader" 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "[OK]   SSH 免密直连成功！远端 GPU: $gpuOut" -ForegroundColor Green
+    } else {
+        Write-Host "[WARN] SSH 免密测试未通过: $gpuOut" -ForegroundColor Yellow
+        Write-Host "       排查: 1) Gullix/Tailscale 通道是否已连接；2) 公钥是否已写入 Ubuntu ~/.ssh/authorized_keys" -ForegroundColor Yellow
+    }
+}
+
+# 4. 检查 zzz-train 调度层
+Write-Host "`n--- [第 3 层] ZZZ 远程训练服务端 (zzz status) ---" -ForegroundColor Cyan
+$zzzOut = & zzz status 2>&1 | ForEach-Object { $_.ToString() }
+$zzzExit = $LASTEXITCODE
+foreach ($line in $zzzOut) {
+    Write-Host "  $line"
+}
+if ($zzzExit -ne 0) {
+    Write-Host "`n[提示] 尚未配置或 ZZZ 服务端未启动。部署并打通通道后执行：" -ForegroundColor Yellow
+    Write-Host "       Gullix 映射模式: zzz config --url http://127.0.0.1:8765 --token <API_TOKEN>" -ForegroundColor White
+    Write-Host "       TUN/Tailscale  : zzz config --url http://<Ubuntu虚拟IP>:8765 --token <API_TOKEN>" -ForegroundColor White
 }

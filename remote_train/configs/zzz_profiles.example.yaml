@@ -1,8 +1,19 @@
 # 复制本文件为 zzz_profiles.local.yaml 后填入你的真实信息
 # 注意：*.local.yaml 已加入 .gitignore，绝不会上传到 GitHub！
 
+# 选择跨网模式：
+#   - gullix-tcp（推荐）：Ubuntu 侧仅监听 127.0.0.1，Gullix 把 22/8765 映射到本机回环
+#   - tun / tailscale  ：使用虚拟网卡 IPv4（例如 100.x.y.z）直连
+transport_mode: "gullix-tcp"
+
+ssh:
+  alias: "zzz-5070ti"
+  host: "127.0.0.1"                     # gullix-tcp 用 127.0.0.1；Tailscale/TUN 用 100.x.y.z
+  port: 2222                            # gullix-tcp 建议 2222；Tailscale/TUN 用 22
+  user: "replace_with_ubuntu_username"
+
 server:
-  url: "http://100.x.y.z:8765"        # ZZZ 的 Tailscale 固定内网 IP
+  url: "http://127.0.0.1:8765"          # gullix-tcp/SSH隧道用 127.0.0.1:8765；Tailscale/TUN 用 http://100.x.y.z:8765
   token: "zzz_replace_with_your_token"
 
 ubuntu_envs:
