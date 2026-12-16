@@ -61,3 +61,23 @@ nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
 1. **不要**在本机手动重写或复制 `zzz-train`：等上述步骤完成、SSH 连通后，Windows 端会直接执行 `deploy_zzz_via_ssh.ps1 -BindLoopback` 自动把独立平台 `C:\AGY\zzz-train` 干净部署到本机 `~/zzz-train`（仅监听 `127.0.0.1:8765`，零局域网暴露）。
 2. **不要**在确认 Windows 端 `ssh zzz-5070ti nvidia-smi` 免密成功之前执行 `--harden-ssh`（虽脚本内置了防自锁校验，仍建议先验证再加固）。
 3. **不要**把任何 `.env`、API Token、私钥或数据集权重提交进 `Robotic` Git 仓库。
+
+---
+
+## Ubuntu 端执行回执（供转交 Windows 端）
+
+- **1. `whoami` 用户名**：`uzz`
+- **2. 系统与 GPU 实测**：
+  - OS：`Ubuntu 24.04.4 LTS`（Kernel `7.0.0-38-generic`）
+  - GPU：`NVIDIA GeForce RTX 5070, 595.99.02, 12227 MiB`（注意：本机实测为 RTX 5070 12GB Blackwell 架构，CUDA 12.8 适配一致）
+  - 防休眠：`sleep.target=masked`（已禁用自动休眠）
+- **3. SSH 公钥与 OpenSSH Server 状态**：
+  - Windows 公钥 `robotic-laptop-to-zzz5070` 已写入 `/home/uzz/.ssh/authorized_keys`（权限 `700`/`600`）
+  - `openssh-server` 尚未安装，`systemctl is-active ssh` 当前为 `inactive`，`22` 端口尚未监听（因本机 `sudo` 需交互密码，待本机执行一次 `bash remote_train/ubuntu/bootstrap_5070ti.sh` 完成安装与启动后即可通）
+- **4. `train5070_yolo` Conda 环境（CUDA 12.8）实测**：
+  - 环境路径：`/data/conda_envs/train5070_yolo`（受 `~/.condarc` 的 `envs_dirs` 管理，`/data` 可用 333G）
+  - 矩阵乘自检通过：`torch=2.11.0+cu128 cuda=12.8 gpu=NVIDIA GeForce RTX 5070 ultralytics=8.4.241 matmul_ok=-334.49`
+- **5. Gullix 本机侧状态**：
+  - 桌面版 Gullix 与内置核心 `gullix-core` 正在运行
+  - 已确认在 Gullix 配置中发布两个本机 TCP 服务：`ssh` → `127.0.0.1:22`、`zzz-train` → `127.0.0.1:8765`
+- **备注**：已同步修复 `remote_train/ubuntu/bootstrap_5070ti.sh`，使其兼容自定义 `~/.condarc` 的 `envs_dirs`（如 `/data/conda_envs`）以及桌面版 `gullix-core` 进程检测；本机未触碰 `zzz-train`，未执行 `--harden-ssh`。

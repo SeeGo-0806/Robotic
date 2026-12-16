@@ -303,6 +303,9 @@ if systemctl is-active --quiet gullix-core.service 2>/dev/null; then
 elif run_as_user env "XDG_RUNTIME_DIR=/run/user/${TARGET_UID}" systemctl --user is-active --quiet gullix-core.service 2>/dev/null; then
   log_ok "Gullix 桌面用户级服务运行中 (user gullix-core.service)"
   GULLIX_ACTIVE=1
+elif pgrep -x gullix-core >/dev/null 2>&1; then
+  log_ok "Gullix 桌面内置核心运行中 (gullix-core 进程活跃)"
+  GULLIX_ACTIVE=1
 elif command -v gullix >/dev/null 2>&1 || command -v gullix-tui >/dev/null 2>&1; then
   log_warn "已安装 Gullix，但 gullix-core.service 当前未处于 active 状态。"
 else
@@ -362,19 +365,31 @@ if [[ -z "${CONDA_BIN}" ]]; then
 else
   log_ok "检测到 Conda: ${CONDA_BIN}"
   CONDA_BASE="$(cd "$(dirname "${CONDA_BIN}")/.." && pwd)"
-  ENV_PYTHON="${CONDA_BASE}/envs/${ENV_NAME}/bin/python"
+  resolve_conda_env_dir() {
+    local found
+    found="$(run_as_user "${CONDA_BIN}" env list 2>/dev/null | awk -v name="${ENV_NAME}" '$1 == name {print $NF; exit}')"
+    if [[ -n "${found}" && -d "${found}" ]]; then
+      echo "${found}"
+    else
+      echo "${CONDA_BASE}/envs/${ENV_NAME}"
+    fi
+  }
+  ENV_DIR="$(resolve_conda_env_dir)"
+  ENV_PYTHON="${ENV_DIR}/bin/python"
 
   if [[ "${WITH_CONDA}" -eq 1 && "${CHECK_ONLY}" -eq 0 ]]; then
     if [[ ! -x "${ENV_PYTHON}" ]]; then
       log_info "正在创建 Conda 环境 ${ENV_NAME} (Python 3.11)..."
       run_as_user "${CONDA_BIN}" create -n "${ENV_NAME}" python=3.11 -y
+      ENV_DIR="$(resolve_conda_env_dir)"
+      ENV_PYTHON="${ENV_DIR}/bin/python"
     else
-      log_ok "Conda 环境 ${ENV_NAME} 已存在，校验/补齐核心依赖..."
+      log_ok "Conda 环境 ${ENV_NAME} 已存在 (${ENV_DIR})，校验/补齐核心依赖..."
     fi
     log_info "正在安装 PyTorch CUDA 12.8 (适配 RTX 5070 Ti Blackwell sm_120)..."
-    run_as_user "${CONDA_BASE}/envs/${ENV_NAME}/bin/pip" install --upgrade pip
-    run_as_user "${CONDA_BASE}/envs/${ENV_NAME}/bin/pip" install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
-    run_as_user "${CONDA_BASE}/envs/${ENV_NAME}/bin/pip" install ultralytics onnx onnxslim onnxruntime pyyaml opencv-python tensorboard
+    run_as_user "${ENV_DIR}/bin/pip" install --upgrade pip
+    run_as_user "${ENV_DIR}/bin/pip" install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+    run_as_user "${ENV_DIR}/bin/pip" install ultralytics onnx onnxslim onnxruntime pyyaml opencv-python tensorboard
   fi
 
   if [[ -x "${ENV_PYTHON}" ]]; then
