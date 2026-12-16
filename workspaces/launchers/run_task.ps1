@@ -7,7 +7,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("menu", "studio", "capture", "split-selftest", "train-help", "grasp-dry", "zzz-check", "env-check", "test-all")]
+    [ValidateSet("menu", "studio", "capture", "split-selftest", "train-help", "grasp-dry", "zzz-check", "zzz-console", "env-check", "test-all")]
     [string]$Task = "menu",
 
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -38,14 +38,15 @@ if ($Task -eq "menu") {
     Write-Host "  [3] Stage 3 数据集零泄露划分离线自测    (环境: msdk)"
     Write-Host "  [4] 查看本机 YOLO11-Seg 训练参数帮助   (环境: grasp_train)"
     Write-Host "  [5] 真机目标抓取只读预览 (--dry-run)   (环境: msdk)"
-    Write-Host "  [6] 远程 5070 Ti (ZZZ) 联机体检        (工具: zzz)"
-    Write-Host "  [7] 检查本机全部 3 套环境健康状态"
-    Write-Host "  [8] 运行上位机与抓取全套离线自动化测试"
+    Write-Host "  [6] 远程 5070 (ZZZ) 全链路联机体检     (工具: zzz + SSH)"
+    Write-Host "  [7] 打开远程 5070 训练控制台           (工具: Gullix + Web)"
+    Write-Host "  [8] 检查本机全部 3 套环境健康状态"
+    Write-Host "  [9] 运行上位机与抓取全套离线自动化测试"
     Write-Host "==========================================================" -ForegroundColor Cyan
-    $choice = Read-Host "请输入编号 (1-8)"
+    $choice = Read-Host "请输入编号 (1-9)"
     $map = @{
         "1" = "studio"; "2" = "capture"; "3" = "split-selftest"; "4" = "train-help";
-        "5" = "grasp-dry"; "6" = "zzz-check"; "7" = "env-check"; "8" = "test-all"
+        "5" = "grasp-dry"; "6" = "zzz-check"; "7" = "zzz-console"; "8" = "env-check"; "9" = "test-all"
     }
     if (-not $map.ContainsKey($choice)) {
         Write-Host "已取消。"
@@ -89,6 +90,10 @@ switch ($Task) {
     "zzz-check" {
         Show-Banner "远程 Ubuntu RTX 5070 (ZZZ) 全链路联机体检" "全局 zzz CLI + Gullix + SSH"
         & powershell -ExecutionPolicy Bypass -File (Join-Path $RoboticRoot "remote_train\scripts\sync_check.ps1") -TestSsh
+    }
+    "zzz-console" {
+        Show-Banner "打开远程 Ubuntu RTX 5070 (ZZZ) 训练控制台" "全局 zzz CLI + Gullix + Web"
+        & powershell -ExecutionPolicy Bypass -File (Join-Path $RoboticRoot "remote_train\scripts\open_5070_console.ps1")
     }
     "env-check" {
         Show-Banner "检查本机 3 套环境健康状态" "msdk + grasp_train + zzz"

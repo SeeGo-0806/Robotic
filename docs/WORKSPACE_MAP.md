@@ -1,45 +1,45 @@
-# Robotic 工作区总控地图（4 条业务线 × 3 套本机环境 × 远程 5070 Ti）
+# Robotic 工作区总控地图（4 条业务线 × 3 套本机环境 × 远程 RTX 5070）
 
-> **一页看懂：以后无论新开哪个窗口，先看这张表，绝不跑错环境、绝不找错目录！**
+> **一页看懂：以后无论新开哪个窗口、用哪个大模型，先看这张表，绝不跑错环境、绝不找错目录！**
 
 ---
 
 ## 1. 四条业务线 × 环境 × 专属窗口对照表
 
-| 业务线 | 核心目录 | 本机运行环境 | 远程 5070 Ti 环境 | 推荐打开的专属工作区 | 一键启动器 |
+| 业务线 | 核心目录 | 本机运行环境 | 远程 Ubuntu RTX 5070 环境 | 推荐打开的专属工作区 | 一键启动器 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **① 实验室上位机 V4** | `apps/studio/`<br>`launch_studio.py` | **`msdk`** (Py 3.11) | — | [01_studio.code-workspace](file:///C:/Robotic/workspaces/01_studio.code-workspace) | [01_启动上位机_V4_msdk.bat](file:///C:/Robotic/workspaces/launchers/01_启动上位机_V4_msdk.bat) |
-| **② 目标抓取（采图 / 部署）** | `projects/grasp/01_data_collection/`<br>`projects/grasp/03_inference_deploy/` | **`msdk`** (Py 3.11) | — | [02_grasp.code-workspace](file:///C:/Robotic/workspaces/02_grasp.code-workspace) | [02_D405采图_msdk.bat](file:///C:/Robotic/workspaces/launchers/02_D405采图_msdk.bat)<br>[04_真机目标抓取预览_msdk.bat](file:///C:/Robotic/workspaces/launchers/04_真机目标抓取预览_msdk.bat) |
-| **② 目标抓取（标注 / 训练）** | `projects/grasp/02_model_training/` | **`grasp_train`** (Py 3.11, CUDA) | **`conda:train5070_yolo`** (Ubuntu 24.04) | [02_grasp.code-workspace](file:///C:/Robotic/workspaces/02_grasp.code-workspace) | [03_本机YOLO训练帮助_grasp_train.bat](file:///C:/Robotic/workspaces/launchers/03_本机YOLO训练帮助_grasp_train.bat)<br>[06_启动XAnyLabeling标注_grasp_train.bat](file:///C:/Robotic/workspaces/launchers/06_启动XAnyLabeling标注_grasp_train.bat) |
-| **②-B 自动化平台 (`auto_real2sim`)** | `projects/auto_real2sim/`（多相机标定/安全巡拍/Blender→MuJoCo/零Token自动标注） | 采图/标定/仿真 **`msdk`**；自动标注 **`grasp_train`**；建模 **Blender CLI** | 按需通过 **`zzz`** 提交 5070 Ti 3D 重建与批量标注 | 独立新对话推进（详见 [ARCHITECTURE_AND_ROADMAP.md](file:///C:/Robotic/projects/auto_real2sim/docs/ARCHITECTURE_AND_ROADMAP.md)） | [NEW_CHAT_KICKOFF_PROMPTS.md](file:///C:/Robotic/projects/auto_real2sim/docs/NEW_CHAT_KICKOFF_PROMPTS.md) |
+| **① 实验室上位机 V4** | `apps/studio/`<br>`launch_studio.py` | **`msdk`** (Py 3.11) | — | [01_studio.code-workspace](file:///C:/Robotic/workspaces/01_studio.code-workspace) | [01_启动上位机_V4_msdk.bat](file:///C:/Robotic/workspaces/launchers/01_%E5%90%AF%E5%8A%A8%E4%B8%8A%E4%BD%8D%E6%9C%BA_V4_msdk.bat) |
+| **②-A 目标抓取（采图 / 部署）** | `projects/grasp/01_data_collection/`<br>`projects/grasp/03_inference_deploy/` | **`msdk`** (Py 3.11) | — | [02_grasp.code-workspace](file:///C:/Robotic/workspaces/02_grasp.code-workspace) | [02_D405采图_msdk.bat](file:///C:/Robotic/workspaces/launchers/02_D405%E9%87%87%E5%9B%BE_msdk.bat)<br>[04_真机目标抓取预览_msdk.bat](file:///C:/Robotic/workspaces/launchers/04_%E7%9C%9F%E6%9C%BA%E7%9B%AE%E6%A0%87%E6%8A%93%E5%8F%96%E9%A2%84%E8%A7%88_msdk.bat)<br>[07_交互指令视觉悬停_msdk.bat](file:///C:/Robotic/workspaces/launchers/07_%E4%BA%A4%E4%BA%92%E6%8C%87%E4%BB%A4%E8%A7%86%E8%A7%89%E6%82%AC%E5%81%9C_msdk.bat) |
+| **②-A 目标抓取（标注 / 训练）** | `projects/grasp/02_model_training/` | **`grasp_train`** (Py 3.11, CUDA) | **`conda:train5070_yolo`** (CUDA 12.8) | [02_grasp.code-workspace](file:///C:/Robotic/workspaces/02_grasp.code-workspace) | [03_本机YOLO训练帮助_grasp_train.bat](file:///C:/Robotic/workspaces/launchers/03_%E6%9C%AC%E6%9C%BAYOLO%E8%AE%AD%E7%BB%83%E5%B8%AE%E5%8A%A9_grasp_train.bat)<br>[06_启动XAnyLabeling标注_grasp_train.bat](file:///C:/Robotic/workspaces/launchers/06_%E5%90%AF%E5%8A%A8XAnyLabeling%E6%A0%87%E6%B3%A8_grasp_train.bat) |
+| **②-B 自动化平台 (`auto_real2sim`)** | `projects/auto_real2sim/`（多相机标定/安全巡拍/Blender→MuJoCo/零Token自动标注） | 采图/标定/仿真 **`msdk`**；自动标注 **`grasp_train`**；建模 **Blender CLI** | 按需通过 **`zzz`** 提交 5070 3D 重建与批量标注 | 独立新对话推进（详见 [ARCHITECTURE_AND_ROADMAP.md](file:///C:/Robotic/projects/auto_real2sim/docs/ARCHITECTURE_AND_ROADMAP.md)） | [NEW_CHAT_KICKOFF_PROMPTS.md](file:///C:/Robotic/projects/auto_real2sim/docs/NEW_CHAT_KICKOFF_PROMPTS.md) |
 | **③ 原厂 SDK & 自建教程** | `tutorials/vendor_sdk/`<br>`tutorials/my_courses/` | **`msdk`** (Py 3.11) | — | [03_tutorials.code-workspace](file:///C:/Robotic/workspaces/03_tutorials.code-workspace) | 终端 `conda activate msdk` |
-| **④ 远程 5070 Ti 联机训练** | `remote_train/`<br>独立平台：`C:\AGY\zzz-train\` | **`zzz`** (全局 CLI) | ZZZ 服务端 (`8765`) + `train5070_*` | [04_remote_train.code-workspace](file:///C:/Robotic/workspaces/04_remote_train.code-workspace) | [05_远程5070Ti联机体检_zzz.bat](file:///C:/Robotic/workspaces/launchers/05_远程5070Ti联机体检_zzz.bat) |
-| **全景总控视图** | `C:\Robotic\` 全部目录 | 按子目录自动切换 | 按需提交 | [00_robotic_all.code-workspace](file:///C:/Robotic/workspaces/00_robotic_all.code-workspace) | [00_防错启动总菜单.bat](file:///C:/Robotic/workspaces/launchers/00_防错启动总菜单.bat) |
+| **④ 远程 RTX 5070 联机训练** | `remote_train/`<br>独立平台：`C:\AGY\zzz-train\` | **`zzz`** (全局 CLI)<br>SSH 别名 `zzz-5070ti` | `ZZZ-RTX5070` (`127.0.0.1:8765`, `/data/zzz-train-storage`)<br>环境：`train5070_yolo`、`carm-lerobot`、`pytorch-learn`、`roborender310` | [04_remote_train.code-workspace](file:///C:/Robotic/workspaces/04_remote_train.code-workspace) | [05_远程5070Ti联机体检_zzz.bat](file:///C:/Robotic/workspaces/launchers/05_%E8%BF%9C%E7%A8%8B5070Ti%E8%81%94%E6%9C%BA%E4%BD%93%E6%A3%80_zzz.bat)<br>[08_打开5070训练控制台_zzz.bat](file:///C:/Robotic/workspaces/launchers/08_%E6%89%93%E5%BC%805070%E8%AE%AD%E7%BB%83%E6%8E%A7%E5%88%B6%E5%8F%B0_zzz.bat) |
+| **全景总控视图** | `C:\Robotic\` 全部目录 | 按子目录自动切换 | 按需通过 `run_remote_task.ps1` 提交 | [00_robotic_all.code-workspace](file:///C:/Robotic/workspaces/00_robotic_all.code-workspace) | [00_防错启动总菜单.bat](file:///C:/Robotic/workspaces/launchers/00_%E9%98%B2%E9%94%99%E5%90%AF%E5%8A%A8%E6%80%BB%E8%8F%9C%E5%8D%95.bat) |
 
 ---
 
 ## 2. 四重防错机制是如何保护你的？
 
 1. **窗口级隔离（`.code-workspace` + 目录级 `.vscode/settings.json`）**：
-   - 平时开发哪块就双击/打开对应的 `.code-workspace`（标题栏直接显示 `[01 上位机 | 环境: msdk]` 等醒目标签）。
-   - `projects/grasp/02_model_training/.vscode/settings.json` 单独锁定 `grasp_train`，即使在总控多根工作区里点开训练脚本也不会切错解释器。
+   - 平时开发哪块就打开对应的 `.code-workspace`（标题栏直接显示环境标签）。
+   - `projects/grasp/02_model_training/.vscode/settings.json` 单独锁定 `grasp_train`，避免切错解释器。
 2. **代码级运行时拦截（[shared/env_guard.py](file:///C:/Robotic/shared/env_guard.py)）**：
-   - `launch_studio.py`、`capture_d405_dataset.py`、`run_grasp_pipeline.py`、`run_mit_sysid_and_tune.py`、`verify_scurve_soft_start.py` 强制校验 `msdk`；
-   - `train_yolo11_seg.py` 本机强制校验 `grasp_train`，并在提交到远程 Ubuntu 5070 Ti（检测到 `ZZZ_JOB_ID` 或 Linux）时自动放行；
-   - 一旦用错环境，程序在执行前直接拦截并打印精确的切换命令。
+   - 上位机、采图、真机抓取部署与标定脚本强制校验 `msdk`；
+   - `train_yolo11_seg.py` 本机强制校验 `grasp_train`，并在提交到远程 Ubuntu 5070（检测到 `ZZZ_JOB_ID` 或 Linux）时自动放行。
 3. **启动器与日志收口（[workspaces/launchers/](file:///C:/Robotic/workspaces/launchers/) & `runtime_logs/`）**：
-   - 通过一键 `.bat` 或 `run_task.ps1` 启动时，自动锁定正确解释器并把工作目录切至 `C:\Robotic\runtime_logs\`，彻底根治到处生成 `logs/alicia_m_sdk_*.log` 的杂乱问题。
-4. **AI 对话级防错（[AGENTS.md](file:///C:/Robotic/AGENTS.md)）**：
-   - 以后无论在哪个子目录新开 Antigravity 对话窗口，AI 都会自动读取项目根 `AGENTS.md`，明确每条业务线的目录归属与 Python 环境，不会再写错路径或误往 `msdk` 塞训练依赖。
+   - 通过一键 `.bat` 或 `run_task.ps1` 启动时，自动锁定正确解释器并把工作目录切至 `C:\Robotic\runtime_logs\`，杜绝杂散 SDK 日志污染源码目录。
+4. **AI 对话级常驻规则（[AGENTS.md](file:///C:/Robotic/AGENTS.md)）**：
+   - 无论在哪个新对话、使用哪个大模型，只要打开 `C:\Robotic` 就会自动读取 `AGENTS.md`，明确目录分工、环境隔离与远程 RTX 5070 (`ZZZ-RTX5070`) 的统一提交入口（`run_remote_task.ps1` / `zzz_grasp_workflow.ps1`）。
 
 ---
 
-## 3. 共享底座目录说明
+## 3. 共享底座与归档说明
 
 - `hardware/configs/safety_limits.yaml`：上位机与所有真机部署脚本**唯一共用**的安全限位与 8 档 MIT 增益表。
 - `hardware/calibration/`：手眼外参 `workbench_sim2real.yaml`、动力学辨识 `dynamics_sysid.yaml`、原始手眼样本 `hand_eye_samples.json` 与标定板 PDF/PNG。
 - `shared/env_guard.py`：全仓统一路径常量与环境拦截器。
-- `runtime_logs/`：SDK 与脚本运行日志统一收口目录（已加入 `.gitignore`）。
+- `runtime_logs/`：运行日志与通用远程拉回结果默认收口目录（已加入 `.gitignore`）。
+- `docs/archive/`：已完成的历史阶段交接文档归档（避免散落在活跃目录）。
 
 ---
 
@@ -47,7 +47,7 @@
 
 | 旧路径（重组前） | 新路径（重组后） |
 | :--- | :--- |
-| `C:\Robotic\studio\` | `C:\Robotic\apps\studio\`（`import studio` 保持不变！） |
+| `C:\Robotic\studio\` | `C:\Robotic\apps\studio\`（`import studio` 保持不变） |
 | `C:\Robotic\01_data_collection\` | `C:\Robotic\projects\grasp\01_data_collection\` |
 | `C:\Robotic\02_model_training\` | `C:\Robotic\projects\grasp\02_model_training\` |
 | `C:\Robotic\03_inference_deploy\configs\safety_limits.yaml` | `C:\Robotic\hardware\configs\safety_limits.yaml` |
@@ -55,13 +55,15 @@
 | `C:\Robotic\sdk\` | `C:\Robotic\tutorials\vendor_sdk\` |
 | `C:\Robotic\my_examples\` | `C:\Robotic\tutorials\my_courses\` |
 | `C:\Robotic\docs\session_handoff_20261208.md` | `C:\Robotic\docs\archive\session_handoff_20261208.md` |
+| `C:\Robotic\docs\handoff_auto_labeling_chatgpt.md` | `C:\Robotic\docs\archive\handoff_auto_labeling_chatgpt.md` |
+| `C:\Robotic\remote_train\ubuntu\HANDOFF_FOR_UBUNTU_AGENT.md` | `C:\Robotic\docs\archive\handoff_ubuntu_5070_20261216.md` |
 | `C:\AGY\Robotic\`（历史误建） | 已废弃清空，所有机械臂工作统一在 `C:\Robotic\` |
 
 ---
 
-## 5. 未来新增第 2 个算法项目怎么放？
+## 5. 未来新增算法项目怎么放？
 
-例如后续要开展 **LeRobot / ACT / Diffusion Policy 模仿学习** 时：
+例如后续开展 **LeRobot / ACT / Diffusion Policy 模仿学习** 时：
 1. 在 `projects/` 下平行新建 `projects/imitation_vla/`（内部沿用 `01_data_collection/`, `02_model_training/`, `03_inference_deploy/`，自动受根 `.gitignore` 保护大文件）；
-2. 在远程 Ubuntu 5070 Ti 上单独建 `train5070_lerobot` 环境，并在 `remote_train/jobs/` 下加一份提交模板；
-3. 绝不把新算法依赖混装进 `msdk` 或 `grasp_train`！
+2. 远程 Ubuntu RTX 5070 上可直接选用已有的 `conda:carm-lerobot`（或新建独立 `conda:train5070_*`），通过 `remote_train/scripts/run_remote_task.ps1` 提交；
+3. 绝不把新算法依赖混装进本机 `msdk` 或 `grasp_train`！

@@ -1,142 +1,126 @@
-# 远程 RTX 5070 Ti（Ubuntu 24.04）联机训练桥接指南（Gullix + SSH + ZZZ）
+# 远程 RTX 5070（Ubuntu 24.04 · `ZZZ-RTX5070`）联机训练桥接指南
 
 本目录是 **`C:\Robotic` 与独立远程训练平台 `C:\AGY\zzz-train` 之间的桥梁**：
 - 通用远程调度平台源码保留在 [C:\AGY\zzz-train](file:///C:/AGY/zzz-train/README.md)（独立工程，不复制进 `C:\Robotic`）；
-- 本机通过全局 **`zzz`** CLI 提交任务，无需激活 `msdk` 或 `grasp_train`；
-- 跨网互联采用 **三层解耦架构**，支持 **Gullix（首选）** 与 **Tailscale（备选）** 无缝切换。
+- 本机通过全局 **`zzz`** CLI 与统一脚本提交任务，无需激活 `msdk` 或 `grasp_train`；
+- 跨网互联采用 **Gullix（首选）+ SSH + `zzz-train`** 三层解耦架构（Tailscale 可随时作为自动重连备选）。
 
 ---
 
-## 0. 三层联机架构总览
+## 0. 已验收上线的节点规格与三层架构
+
+| 项目 | 当前实测配置 |
+| :--- | :--- |
+| **远程主机** | Ubuntu 24.04.4 LTS · 用户 `uzz` · 节点名 `ZZZ-RTX5070` |
+| **GPU / 驱动** | NVIDIA GeForce **RTX 5070 (12 GB Blackwell)** · CUDA 12.8 (`torch 2.11.0+cu128`) |
+| **大容量存储** | `/data/zzz-train-storage`（数据盘 `/data` 约 322 GB 可用） |
+| **跨网通道** | Gullix 服务共享：`127.0.0.1:2222 -> Ubuntu 127.0.0.1:22`（SSH）、`127.0.0.1:8765 -> Ubuntu 127.0.0.1:8765`（`zzz-train`） |
+| **安全隔离** | `zzz-train` 仅监听 `127.0.0.1:8765`（零局域网暴露）；SSH 使用专用 Ed25519 密钥 `~/.ssh/id_ed25519_zzz5070` 免密登录 |
+| **Web 控制台** | `http://127.0.0.1:8765`（Token 存于本机 `configs/zzz_profiles.local.yaml`，不进 Git） |
 
 ```mermaid
 flowchart LR
     subgraph Win["实验室笔记本 (Windows)"]
+        W_BAT["08_打开5070训练控制台_zzz.bat\nrun_remote_task.ps1 / zzz CLI"]
         W_SSH["SSH 客户端 (zzz-5070ti)\nEd25519 免密登录"]
-        W_ZZZ["浏览器 / zzz CLI\nhttp://127.0.0.1:8765"]
-        W_G["Gullix 客户端\n(或 Tailscale)"]
+        W_G["Gullix 客户端\n(或 Tailscale 备选)"]
+        W_BAT --> W_G
         W_SSH --> W_G
-        W_ZZZ --> W_G
     end
 
-    subgraph Ubu["远程主机 ZZZ (Ubuntu 24.04 + RTX 5070 Ti)"]
-        U_G["Gullix 节点/客户端\n(或 Tailscale)"]
+    subgraph Ubu["远程主机 ZZZ-RTX5070 (Ubuntu 24.04 · uzz)"]
+        U_G["Gullix 节点/客户端"]
         U_SSH["OpenSSH Server\n127.0.0.1:22"]
-        U_ZZZ["zzz-train systemd\n127.0.0.1:8765"]
-        U_CONDA["Conda: train5070_yolo\nPyTorch CUDA 12.8 (Blackwell)"]
+        U_ZZZ["zzz-train 用户级 systemd\n127.0.0.1:8765"]
+        U_CONDA["/data/conda_envs/*\ntrain5070_yolo / carm-lerobot / ..."]
         U_G --> U_SSH
         U_G --> U_ZZZ
         U_ZZZ --> U_CONDA
     end
 
-    W_G <-->|"QUIC P2P 加密直连 / 灯塔中继\n(跨网段无需公网 IP)"| U_G
+    W_G <-->|"QUIC P2P 加密直连 / 灯塔中继\n(跨任意 Wi-Fi 无需公网 IP)"| U_G
 ```
-
-> **为什么推荐 Gullix「服务共享（TCP 映射）」+ `ZZZ_HOST=127.0.0.1`？**
-> 1. 无需配置复杂虚拟网卡（TUN / Wintun）或管理员权限即可秒通；
-> 2. Ubuntu 侧 `zzz-train` 只监听 `127.0.0.1:8765`，**零局域网/公网暴露面**，只有双方白名单授权的 Gullix 节点可访问；
-> 3. 即使只映射了 SSH 端口，也可加 `-WithZzzTunnel` 通过 SSH 本地转发（`LocalForward 8765`）作为第二条加密备份通道。
 
 ---
 
-## 1. 两端环境对齐规范（防用错环境核心表）
+## 1. 日常最省心用法（懒人速查）
 
-| 所在机器 | 环境名称 | 用途 | 备注 |
-| :--- | :--- | :--- | :--- |
-| **实验室笔记本 (Windows)** | `msdk` (Conda, Py3.11) | 上位机 V4 / 双臂真机控制 / D405 采图 / ONNX 真机部署 / 教程 | 绝不安装重型训练框架 |
-| **实验室笔记本 (Windows)** | `grasp_train` (Conda, Py3.11) | 本机标注 (X-AnyLabeling) / 3060 轻量试训 / 导出 ONNX | 本机 GPU 试跑验证 |
-| **实验室笔记本 (Windows)** | `zzz` (全局 `uv tool`) | 跨网推送数据集、提交训练、查看日志、拉回结果 | 任意终端直接敲 `zzz` |
-| **远程主机 ZZZ (Ubuntu 24.04 + 5070 Ti)** | `train5070_yolo` (Conda, Py3.11) | YOLO11-Seg / 目标检测与实例分割训练（**CUDA 12.8** PyTorch） | 专供 `projects/grasp` |
-| **远程主机 ZZZ (Ubuntu 24.04 + 5070 Ti)** | `train5070_lerobot` (Conda, Py3.11) | 后续 ACT / Diffusion Policy / VLA 模仿学习训练 | 与 YOLO 依赖完全隔离 |
+### ① 换了新 Wi-Fi / 随时看 5070 状态
+- 直接双击 [08_打开5070训练控制台_zzz.bat](file:///C:/Robotic/workspaces/launchers/08_%E6%89%93%E5%BC%805070%E8%AE%AD%E7%BB%83%E6%8E%A7%E5%88%B6%E5%8F%B0_zzz.bat)：
+  - 在线时自动体检、列出 Ubuntu 全部 Conda 环境并打开 `http://127.0.0.1:8765`；
+  - 若切 Wi-Fi 或电脑休眠导致 Gullix 断线，按屏幕提示在 Gullix 里重连 `ZZZ#gullix_zzz` 并确认 `2222`/`8765` 映射开启，回车即可重试。
+- 命令行快速查看：
+  ```powershell
+  zzz status
+  zzz envs
+  powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\sync_check.ps1 -TestSsh
+  ```
 
----
-
-## 2. 首次联机 4 步实操手册（两台机器跨网段）
-
-### 步骤 1：在 Ubuntu 5070 Ti 上克隆主仓并一键体检/初始化
-在 Ubuntu 24.04 终端执行：
-```bash
-git clone https://github.com/SeeGo-0806/Robotic.git ~/Robotic
-cd ~/Robotic
-
-# 1) 先跑只读体检，确认 RTX 5070 Ti 驱动、磁盘与现有环境
-bash remote_train/ubuntu/bootstrap_5070ti.sh --check-only
-
-# 2) 一键配置防休眠 + 安装启动 OpenSSH Server + 创建并实测 CUDA 12.8 的 train5070_yolo 环境
-bash remote_train/ubuntu/bootstrap_5070ti.sh --with-conda
-```
-> 若 Ubuntu 尚未安装 Conda，脚本会打印 Miniforge 一键安装命令；装完重新打开终端后再执行 `--with-conda`。
-
-### 步骤 2：打通跨网通道（Gullix 首选 / Tailscale 备选）
-
-#### 方案 A：Gullix 服务共享模式（推荐）
-1. 在 [Gullix 官网下载页](https://2t2t.top/download.html)（或 [GitHub Releases](https://github.com/Gullord/Gullix/releases/latest)）注册账号并获取激活 Key：
-   - **Windows 笔记本**：安装 Windows 桌面客户端（或 TUI 安装包）。
-   - **Ubuntu 5070 Ti**：下载 Linux `.deb` 安装包：
-     - 有桌面环境：`sudo apt install ./Gullix-<ver>-linux-amd64.deb`
-     - 无头常驻 / 需 TUN：`sudo apt install ./Gullix-node-<ver>-linux-amd64.deb`
-2. 两台设备各自创建身份、导入激活 Key，并完成**双向白名单设备互信**。
-3. 在 **Ubuntu 的 Gullix** 中发布两个本机 TCP 服务：
-   - 服务 `ssh` → 目标地址 `127.0.0.1:22`
-   - 服务 `zzz-train` → 目标地址 `127.0.0.1:8765`
-4. 在 **Windows 的 Gullix** 中将这两个远端服务映射到本机回环地址：
-   - `ssh` → 本地监听 `127.0.0.1:2222`
-   - `zzz-train` → 本地监听 `127.0.0.1:8765`
-
-#### 方案 B：Tailscale 备选（如果校园网严格封禁打洞或想用固定虚拟 IP）
-- Ubuntu 端执行：`bash ~/Robotic/remote_train/ubuntu/bootstrap_5070ti.sh --install-tailscale && sudo tailscale up && tailscale ip -4`
-- Windows 端安装 Tailscale 并登录同一账号，记下 Ubuntu 的 `100.x.y.z`。
-
-### 步骤 3：配置 Windows SSH 免密登录并验证
-在 Windows PowerShell 执行（将 `<你的Ubuntu用户名>` 替换成 Ubuntu 上 `whoami` 的输出）：
+### ② 任意小训练 / 自定义实验一键丢给 5070（也供任意 AI 助手调用）
 ```powershell
-# Gullix 服务共享模式（默认连接 127.0.0.1:2222；加 -PushKey 自动写入公钥）
-powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\setup_ssh_client.ps1 `
-    -Mode gullix-tcp -RemoteUser <你的Ubuntu用户名> -PushKey
+# 示例 1：纯脚本/小实验（跑完自动拉回结果到 runtime_logs/remote_pulls/<Name>）
+powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\run_remote_task.ps1 `
+    -Name "my_exp" -CodeDir "C:\Robotic\..." -Env "conda:train5070_yolo" `
+    -Cmd "python train.py --out `$ZZZ_OUTPUT_DIR"
 
-# 若走 Tailscale / Gullix TUN 虚拟 IP 模式：
-# powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\setup_ssh_client.ps1 `
-#     -Mode tailscale -RemoteHost 100.x.y.z -RemoteUser <你的Ubuntu用户名> -PushKey
+# 示例 2：带数据集增量同步 + 丢后台运行 (-Detach)
+powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\run_remote_task.ps1 `
+    -Name "exp_bg" -CodeDir "C:\Robotic\..." -Env "conda:pytorch-learn" `
+    -DatasetName "my_data" -DatasetDir "C:\Robotic\...\processed\my_data" `
+    -Cmd "python train.py --data `$ZZZ_DATA_DIR --out `$ZZZ_OUTPUT_DIR" -Detach
 ```
-验证免密 SSH 直连与 5070 Ti 显卡状态：
+> 实时跟踪日志时按 `Ctrl+C` **只会退出本地终端观看，不会中断 5070 远端训练**！  
+> 以后在任何新对话里直接对 AI 说“把这个脚本丢到 5070 跑一下”，AI 读取根目录 [AGENTS.md](../AGENTS.md) 后会自动调用本脚本。
+
+### ③ 机械臂目标抓取 YOLO11-Seg 专用流水线（拉回后自动归位 `.onnx`）
 ```powershell
-ssh zzz-5070ti nvidia-smi
-```
-> **安全加固（确认免密登录成功后强烈推荐）**：在 Ubuntu 端执行  
-> `bash ~/Robotic/remote_train/ubuntu/bootstrap_5070ti.sh --harden-ssh`  
-> （脚本会强制核验 `~/.ssh/authorized_keys` 存在有效公钥并运行 `sshd -t` 后，才会禁用密码登录与 root 登录，防止自锁。）
-
-### 步骤 4：通过 SSH 一键部署独立平台 `zzz-train` 并联机自检
-`C:\AGY\zzz-train` 保持独立不进 `Robotic` 仓库，SSH 通了后直接从 Windows 一键部署过去：
-```powershell
-# 1. 先干跑预览打包清单（确保不含 .venv / storage / .env）
-powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\deploy_zzz_via_ssh.ps1 -DryRun
-
-# 2. 正式部署（Gullix 映射模式加 -BindLoopback 仅监听 127.0.0.1:8765，零局域网暴露；Tailscale/TUN 去掉 -BindLoopback）
-powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\deploy_zzz_via_ssh.ps1 -BindLoopback
-
-# 3. 把部署输出打印的 API Token 写入本机 zzz CLI
-zzz config --url http://127.0.0.1:8765 --token <API_TOKEN>
-
-# 4. 全链路联机体检（通道 + SSH + GPU + zzz status）
-powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\sync_check.ps1 -TestSsh
-```
-浏览器打开 `http://127.0.0.1:8765` 输入 Token，看到绿色「已联机」和 RTX 5070 Ti 卡片即全部打通！
-
----
-
-## 3. 日常一键把抓取训练丢给 5070 Ti 并自动归位部署权重
-
-```powershell
-# 1. 仅上传/增量同步划分好的数据集到 5070 Ti
+# 1. 增量同步数据集到 5070 (/data/zzz-train-storage)
 powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1 -Action push-data -DatasetName 20261210_grasp_v1
 
-# 2. 提交训练任务到 5070 Ti 并实时跟随日志
-powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1 -Action submit -DatasetName 20261210_grasp_v1 -RunName grasp_v1_5070ti
+# 2. 提交到 5070 训练并跟随日志（注意 12 GB 显存若遇 OOM 可将 yolo11_seg_rtx5070ti.yaml 中 batch 调为 8~12）
+powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1 -Action submit -DatasetName 20261210_grasp_v1 -RunName grasp_v1_5070
 
-# 3. 训练完成后拉回权重，自动把 .onnx 和 _meta.json 归位到 projects/grasp/03_inference_deploy/models/
-powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1 -Action pull -JobId <JOB_ID> -RunName grasp_v1_5070ti
+# 3. 单独拉回结果并自动把 .onnx 与 _meta.json 归位到 projects/grasp/03_inference_deploy/models/
+powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1 -Action pull -JobId <JOB_ID> -RunName grasp_v1_5070
 ```
+
+---
+
+## 2. 两端环境对齐表
+
+| 所在机器 | 环境名称 | 路径 / 工具 | 用途 |
+| :--- | :--- | :--- | :--- |
+| **Windows 笔记本** | `msdk` | `C:\AGY\Miniconda3\envs\msdk\python.exe` | 上位机 V4 / 双臂真机 / D405 采图 / ONNX 部署 |
+| **Windows 笔记本** | `grasp_train` | `C:\AGY\Miniconda3\envs\grasp_train\python.exe` | X-AnyLabeling 标注 / 3060 轻量试训 |
+| **Windows 笔记本** | `zzz` | 全局 `zzz` CLI | 跨网推送数据、提交排队、拉回结果 |
+| **Ubuntu RTX 5070** | `conda:train5070_yolo` | `/data/conda_envs/train5070_yolo` | YOLO11-Seg / 检测与分割（PyTorch CUDA 12.8） |
+| **Ubuntu RTX 5070** | `conda:carm-lerobot` | `/data/conda_envs/carm-lerobot` | LeRobot / 模仿学习实验 |
+| **Ubuntu RTX 5070** | `conda:pytorch-learn` | `/data/conda_envs/pytorch-learn` | 通用 PyTorch 深度学习小实验 |
+| **Ubuntu RTX 5070** | `conda:roborender310` | `/data/conda_envs/roborender310` | 3D 渲染与仿真相关实验 |
+
+---
+
+## 3. 运维、更新与首次重装参考
+
+- **免密进入 Ubuntu 终端**：`ssh zzz-5070ti`（脚本中非交互调用务必加 `ssh -n`）。
+- **Ubuntu 节点一键健康自愈**：
+  ```powershell
+  ssh -n zzz-5070ti "bash ~/zzz-train/check_5070_node.sh"
+  # 重启服务端 / 清理临时分片：
+  ssh -n zzz-5070ti "bash ~/zzz-train/check_5070_node.sh --restart-zzz --cleanup-tmp"
+  ```
+- **更新远端 `zzz-train` 服务端源码**（修改了 `C:\AGY\zzz-train` 后一键同步）：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\deploy_zzz_via_ssh.ps1 `
+      -BindLoopback -StorageDir /data/zzz-train-storage -NodeName ZZZ-RTX5070 -UserService
+  ```
+- **Ubuntu 端可选加固（有空在 Ubuntu 终端执行一次即可）**：
+  - 开机免登录桌面自动常驻 `zzz-train`：`sudo loginctl enable-linger uzz`
+  - 禁用 SSH 密码登录（仅允许密钥）：`bash /data/projects/git_USpace/Robotic/remote_train/ubuntu/bootstrap_5070ti.sh --harden-ssh`
+- **换机器/重装本机 SSH 别名**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\setup_ssh_client.ps1 -Mode gullix-tcp -RemoteUser uzz
+  ```
 
 ---
 
@@ -144,11 +128,13 @@ powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_gra
 
 | 文件 | 作用 | 是否入 Git |
 | :--- | :--- | :--- |
-| `ubuntu/bootstrap_5070ti.sh` | Ubuntu 24.04 幂等体检、防休眠、SSH 加固、CUDA 12.8 环境创建 | 是（强制 LF 换行） |
-| `scripts/setup_ssh_client.ps1` | Windows 专用 Ed25519 密钥生成、`~/.ssh/config` 托管块与公钥推送 | 是 |
-| `scripts/deploy_zzz_via_ssh.ps1` | 通过 SSH 干净部署 `C:\AGY\zzz-train` 到 Ubuntu（保留架构隔离） | 是 |
+| `scripts/run_remote_task.ps1` | 任意小训练/脚本通用一键提交器（支持 `-Detach`/`-DryRun`） | 是 |
+| `scripts/zzz_grasp_workflow.ps1` | 目标抓取 YOLO11-Seg 专用流水线 + `.onnx` 自动归位 | 是 |
+| `scripts/open_5070_console.ps1` | 一键体检 + 弹浏览器控制台 + 断线重试（配 `08_*.bat`） | 是 |
 | `scripts/sync_check.ps1` | Gullix / Tailscale / SSH / GPU / `zzz` 全链路体检 | 是 |
-| `scripts/zzz_grasp_workflow.ps1` | 目标抓取数据集推送、5070 Ti 训练提交、`.onnx` 自动归位 | 是 |
-| `configs/zzz_profiles.local.yaml` | 本机真实地址与 Token（本地自建） | **否**（`.gitignore` 拦截） |
-| `~/.ssh/id_ed25519_zzz5070` | 本机 SSH 私钥（绝不进任何仓库） | **否** |
-3e4407125a19408faa0c4f1e2444a2732dffb5a462b078f46eeefc2f21f267a8
+| `scripts/setup_ssh_client.ps1` | Windows 专用 Ed25519 密钥与 `~/.ssh/config` 托管块配置 | 是 |
+| `scripts/deploy_zzz_via_ssh.ps1` | 经 SSH 干净部署 `C:\AGY\zzz-train` 到 Ubuntu（保持仓库隔离） | 是 |
+| `ubuntu/bootstrap_5070ti.sh` | Ubuntu 24.04 幂等初始化（防休眠 / SSH 加固 / CUDA 12.8 环境） | 是（强制 LF） |
+| `ubuntu/check_5070_node.sh` | Ubuntu 节点健康巡检与 `zzz-train` 自愈脚本 | 是（强制 LF） |
+| `configs/zzz_profiles.local.yaml` | 本机真实地址与 API Token | **否**（`.gitignore` 拦截） |
+| `~/.ssh/id_ed25519_zzz5070` | 本机 SSH 私钥 | **否** |
