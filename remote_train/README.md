@@ -151,3 +151,4 @@ powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_gra
 | `scripts/zzz_grasp_workflow.ps1` | 目标抓取数据集推送、5070 Ti 训练提交、`.onnx` 自动归位 | 是 |
 | `configs/zzz_profiles.local.yaml` | 本机真实地址与 Token（本地自建） | **否**（`.gitignore` 拦截） |
 | `~/.ssh/id_ed25519_zzz5070` | 本机 SSH 私钥（绝不进任何仓库） | **否** |
+3e4407125a19408faa0c4f1e2444a2732dffb5a462b078f46eeefc2f21f267a8
