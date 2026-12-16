@@ -20,6 +20,9 @@ projects/*/02_model_training/logs/*
 projects/*/03_inference_deploy/models/*
 !projects/*/03_inference_deploy/models/.gitkeep
 
+projects/auto_real2sim/workspace_runs/*
+!projects/auto_real2sim/workspace_runs/.gitkeep
+
 runtime_logs/*
 !runtime_logs/.gitkeep
 

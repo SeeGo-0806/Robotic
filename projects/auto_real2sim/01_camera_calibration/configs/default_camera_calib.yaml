@@ -1,0 +1,41 @@
+# default_camera_calib.yaml — Phase 1 多相机体检与标定默认配置
+# 标定板规格与 C:\Robotic\hardware\calibration\charuco_a4_5x7_30mm.pdf 100% 对齐
+
+board:
+  squares_x: 5
+  squares_y: 7
+  square_len_m: 0.030
+  marker_len_m: 0.022
+  dictionary: DICT_4X4_50
+  single_marker_len_m: 0.050
+
+camera_defaults:
+  width: 640
+  height: 480
+  fps: 30
+  warmup_frames: 5
+
+health_thresholds:
+  num_frames: 25
+  warmup_frames: 5
+  timeout_ms: 2000
+  min_fps: 12.0
+  max_drop_rate: 0.10
+  min_depth_valid_ratio: 0.35
+  min_depth_m: 0.05
+  max_depth_m: 2.50
+
+robot_probe:
+  default_port: COM9
+  preferred_keywords:
+    - CH340
+    - CH341
+    - CH343
+    - USB-SERIAL
+    - CP210
+    - FTDI
+
+calibration:
+  min_intrinsic_views: 8
+  min_hand_eye_samples: 6
+  max_acceptable_rmse_mm: 6.0

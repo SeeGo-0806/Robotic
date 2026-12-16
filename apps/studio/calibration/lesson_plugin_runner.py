@@ -293,7 +293,15 @@ class AsyncVisionPluginRunner:
     def undo_sample(self) -> Tuple[bool, str]:
         with self._plugin_lock:
             plugin = self._active_plugin
-            samples = getattr(plugin, "samples", None) if plugin is not None else None
+            if plugin is None:
+                return False, "当前未挂载视觉插件"
+            custom_undo = getattr(plugin, "undo_sample", None)
+            if callable(custom_undo):
+                try:
+                    return custom_undo()
+                except Exception as exc:
+                    return False, f"插件撤销异常: {exc}"
+            samples = getattr(plugin, "samples", None)
             if not isinstance(samples, list) or not samples:
                 return False, "当前插件暂无可撤销样本"
             samples.pop()

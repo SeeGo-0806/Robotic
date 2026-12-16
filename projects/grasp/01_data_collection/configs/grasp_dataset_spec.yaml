@@ -3,6 +3,13 @@
 
 dataset_name: "20261210_grasp_v1"
 
+# 上位机 03a 采图插件实时参数（修改保存后，在上位机点「🔄 热重载」即刻生效，无需重启）
+active_capture:
+  session_id: "S01_daylight"     # 每次换光照/重新摆桌改一下：S01_daylight -> S02_lamp -> S03_multi ...
+  lighting: "daylight"           # 光照备注：daylight / lamp / dim
+  is_background: false           # 拍约 10% 纯空桌/无关杂物负样本时临时改为 true 并点热重载
+  auto_height_threshold_mm: 230  # 深度 >= 230mm 自动标 high（高空），< 230mm 自动标 low（近距精瞄）
+
 classes:
   0: "block"      # 示例：积木/小方块
   1: "pen"        # 示例：马克笔/细长工具
