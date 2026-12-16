@@ -37,17 +37,18 @@
 
 当用户在**任意新对话**中要求“把这个小训练/脚本丢到 5070 跑一下”时，AI 必须直接复用以下标准入口，禁止重复造轮子或把 `C:\AGY\zzz-train` 源码复制进 `C:\Robotic`：
 
-1. **先查联机与环境**：
+1. **先查联机与环境（含假通/残留端口检测）**：
    - `zzz status`（查 5070 显存/队列）与 `zzz envs`（查 Ubuntu 全部 Conda 环境，常见有 `conda:train5070_yolo`、`conda:carm-lerobot`、`conda:pytorch-learn`、`conda:roborender310`）；
-   - 全链路体检：`powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\sync_check.ps1 -TestSsh`；
-   - 若用户换了新 Wi-Fi 导致断连，提示其打开 Gullix 重连 `ZZZ#gullix_zzz` 并确认 `2222`/`8765` 映射（或双击 `workspaces\launchers\08_打开5070训练控制台_zzz.bat`）。
+   - 全链路体检：`powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\sync_check.ps1 -TestSsh`（会校验真实 SSH Banner 与 HTTP `/api/health`，识别 Gullix 断线假通）；
+   - 若换 Wi-Fi/断线后出现 `2222`/`8765` 端口残留占用（绑定失败或假通），运行：`powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\recover_gullix_bridge.ps1 -RestartGullix -WaitReady`（或双击 `workspaces\launchers\08_打开5070训练控制台_zzz.bat` 选 `[2]`；当 `2222` 已通仅 `8765` 未开时可用 `-SshFallback8765`）。
 2. **提交通用小训练/实验（推荐统一入口）**：
-   - 使用 `C:\Robotic\remote_train\scripts\run_remote_task.ps1`（自动体检 → 增量推数据集 → 提交单卡排队 → 跟随日志 → 自动拉回结果包；`-Detach` 可丢后台）；
-   - 远端训练脚本请通过环境变量 `$ZZZ_DATA_DIR` 读取数据集、通过 `$ZZZ_OUTPUT_DIR` 输出权重与图表。
+   - 使用 `C:\Robotic\remote_train\scripts\run_remote_task.ps1`（自动体检 → 断点续传/超时重试增量推数据集 → SHA-256 完整性校验 → 提交单卡排队 → 跟随日志 → 自动拉回结果包；`-Detach` 可丢后台）；
+   - 数据集上传默认采用 `1 MB` 分片（`ZZZ_UPLOAD_CHUNK_KB` 可调，默认重试 `ZZZ_UPLOAD_RETRIES=5`）、服务端 `.part` 暂存与原子替换、超时后先查 `/diff` 避免重复上传；
+   - `zzz run` 在任务失败时返回非 0 退出码，用户 `Ctrl+C` 断开日志跟随返回 `130`（不中止远端任务）；远端脚本通过 `$ZZZ_DATA_DIR` 读数据、`$ZZZ_OUTPUT_DIR` 写产物。
 3. **机械臂目标抓取 YOLO11-Seg 专用流水线**：
-   - 使用 `C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1`（`-Action push-data | submit | pull`，拉回后自动把 `.onnx` 与 `_meta.json` 归位到 `projects/grasp/03_inference_deploy/models/`）；
+   - 使用 `C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1`（`-Action push-data | submit | pull`）；通过 `zzz --deploy-models` 仅在成功任务上拉取 `outputs/deploy_models/*.onnx` 与同名 `*_meta.json` 至独立 GUID 暂存目录，经非空与 JSON 校验后安全归位到 `projects/grasp/03_inference_deploy/models/`；
    - 注意远端显卡为 **12 GB 显存**，若 `yolo11m-seg` 遇显存不足将 batch 调整为 `8`–`12`。
 4. **SSH 运维与服务端更新**：
    - 免密终端：`ssh zzz-5070ti`（非交互命令务必加 `ssh -n` 防止 Windows OpenSSH 挂起）；
    - Ubuntu 节点健康自愈：`ssh -n zzz-5070ti "bash ~/zzz-train/check_5070_node.sh"`（也保留在 `remote_train/ubuntu/check_5070_node.sh`）；
-   - 更新远端 `zzz-train` 源码：`powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\deploy_zzz_via_ssh.ps1 -BindLoopback -StorageDir /data/zzz-train-storage -NodeName ZZZ-RTX5070 -UserService`。
+   - 更新远端 `zzz-train` 源码（如同步服务端断点续传/原子分片升级）：`powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\deploy_zzz_via_ssh.ps1 -BindLoopback -StorageDir /data/zzz-train-storage -NodeName ZZZ-RTX5070 -UserService`。

@@ -45,15 +45,21 @@ flowchart LR
 
 ## 1. 日常最省心用法（懒人速查）
 
-### ① 换了新 Wi-Fi / 随时看 5070 状态
+### ① 换了新 Wi-Fi / 断线端口残留占用一键恢复
 - 直接双击 [08_打开5070训练控制台_zzz.bat](file:///C:/Robotic/workspaces/launchers/08_%E6%89%93%E5%BC%805070%E8%AE%AD%E7%BB%83%E6%8E%A7%E5%88%B6%E5%8F%B0_zzz.bat)：
-  - 在线时自动体检、列出 Ubuntu 全部 Conda 环境并打开 `http://127.0.0.1:8765`；
-  - 若切 Wi-Fi 或电脑休眠导致 Gullix 断线，按屏幕提示在 Gullix 里重连 `ZZZ#gullix_zzz` 并确认 `2222`/`8765` 映射开启，回车即可重试。
+  - 在线时自动做真实协议握手体检（`SSH-2.0` + HTTP `/api/health`）、列出 Ubuntu 全部 Conda 环境并打开 `http://127.0.0.1:8765`；
+  - 若遇到 **Gullix 断线后 `2222`/`8765` 端口残留占用（假通或重新开启映射时报端口被占用）**，直接在菜单选 `[2]` 或命令行运行：
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\recover_gullix_bridge.ps1 -RestartGullix -WaitReady
+    ```
+  - 若 `2222` (SSH) 已真实健康而 `8765` 空闲，也可选 `[3]` 或加 `-SshFallback8765` 立刻通过 SSH 本地转发恢复 `127.0.0.1:8765`（保持 `2222`/`8765` 端口不变）。
+- **根因说明**：Gullix 上游 `jetty_nat/Forward.go` 在节点意外断连（`DisConnect` / `ForwardStop`）时，清理协程未关闭 `f.ln` TCP 监听器，导致 `gullix-core` 仍占着旧端口；同时核心重启后会输出 `恢复了 0 条转发规则`，需重启核心释放端口后在 Gullix 界面重连 `ZZZ#gullix_zzz` 并重新开启两条映射。
 - 命令行快速查看：
   ```powershell
   zzz status
   zzz envs
   powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\sync_check.ps1 -TestSsh
+  powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\recover_gullix_bridge.ps1
   ```
 
 ### ② 任意小训练 / 自定义实验一键丢给 5070（也供任意 AI 助手调用）
@@ -69,7 +75,8 @@ powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\run_rem
     -DatasetName "my_data" -DatasetDir "C:\Robotic\...\processed\my_data" `
     -Cmd "python train.py --data `$ZZZ_DATA_DIR --out `$ZZZ_OUTPUT_DIR" -Detach
 ```
-> 实时跟踪日志时按 `Ctrl+C` **只会退出本地终端观看，不会中断 5070 远端训练**！  
+> 实时跟踪日志时按 `Ctrl+C` **只会退出本地终端观看，不会中断 5070 远端训练**（CLI 返回退出码 `130`；远端训练失败时返回非 0，避免上游脚本误部署）。  
+> **数据集上传容错与校验**：`zzz dataset push` 默认采用 `1 MB` 分片（可用 `ZZZ_UPLOAD_CHUNK_KB` 调整，`ZZZ_UPLOAD_RETRIES` 调整重试次数，默认 5 次指数退避重连）；发生超时时先向服务端 `/diff` 复核是否已落盘，支持服务端 `.part` 暂存与分片级断点续传、逐片与整文件 SHA-256 校验、以及推送结束后的全量清单完整性复核。  
 > 以后在任何新对话里直接对 AI 说“把这个脚本丢到 5070 跑一下”，AI 读取根目录 [AGENTS.md](../AGENTS.md) 后会自动调用本脚本。
 
 ### ③ 机械臂目标抓取 YOLO11-Seg 专用流水线（拉回后自动归位 `.onnx`）
@@ -77,10 +84,10 @@ powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\run_rem
 # 1. 增量同步数据集到 5070 (/data/zzz-train-storage)
 powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1 -Action push-data -DatasetName 20261210_grasp_v1
 
-# 2. 提交到 5070 训练并跟随日志（注意 12 GB 显存若遇 OOM 可将 yolo11_seg_rtx5070ti.yaml 中 batch 调为 8~12）
+# 2. 提交到 5070 训练并跟随日志（仅在成功退出时通过 --deploy-models 拉取 outputs/deploy_models/*.onnx 与 *_meta.json）
 powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1 -Action submit -DatasetName 20261210_grasp_v1 -RunName grasp_v1_5070
 
-# 3. 单独拉回结果并自动把 .onnx 与 _meta.json 归位到 projects/grasp/03_inference_deploy/models/
+# 3. 单独拉回结果至独立 GUID 暂存目录，经单模型与 JSON 校验后安全归位到 projects/grasp/03_inference_deploy/models/
 powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_grasp_workflow.ps1 -Action pull -JobId <JOB_ID> -RunName grasp_v1_5070
 ```
 
@@ -129,9 +136,10 @@ powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_gra
 | 文件 | 作用 | 是否入 Git |
 | :--- | :--- | :--- |
 | `scripts/run_remote_task.ps1` | 任意小训练/脚本通用一键提交器（支持 `-Detach`/`-DryRun`） | 是 |
-| `scripts/zzz_grasp_workflow.ps1` | 目标抓取 YOLO11-Seg 专用流水线 + `.onnx` 自动归位 | 是 |
-| `scripts/open_5070_console.ps1` | 一键体检 + 弹浏览器控制台 + 断线重试（配 `08_*.bat`） | 是 |
-| `scripts/sync_check.ps1` | Gullix / Tailscale / SSH / GPU / `zzz` 全链路体检 | 是 |
+| `scripts/zzz_grasp_workflow.ps1` | 目标抓取 YOLO11-Seg 专用流水线 + GUID 隔离暂存 + 校验归位 `.onnx` | 是 |
+| `scripts/recover_gullix_bridge.ps1` | Gullix 断线残留端口（假通）精准诊断、安全重启释放与 SSH 备用 8765 转发 | 是 |
+| `scripts/open_5070_console.ps1` | 一键体检 + 弹浏览器控制台 + 断线恢复菜单（配 `08_*.bat`） | 是 |
+| `scripts/sync_check.ps1` | Gullix / Tailscale / 真实 SSH & HTTP 握手 / GPU / `zzz` 全链路体检 | 是 |
 | `scripts/setup_ssh_client.ps1` | Windows 专用 Ed25519 密钥与 `~/.ssh/config` 托管块配置 | 是 |
 | `scripts/deploy_zzz_via_ssh.ps1` | 经 SSH 干净部署 `C:\AGY\zzz-train` 到 Ubuntu（保持仓库隔离） | 是 |
 | `ubuntu/bootstrap_5070ti.sh` | Ubuntu 24.04 幂等初始化（防休眠 / SSH 加固 / CUDA 12.8 环境） | 是（强制 LF） |

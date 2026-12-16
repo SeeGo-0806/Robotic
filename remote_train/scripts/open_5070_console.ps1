@@ -5,6 +5,7 @@
 $ErrorActionPreference = "Continue"
 
 $SyncScript = "C:\Robotic\remote_train\scripts\sync_check.ps1"
+$RecoverScript = "C:\Robotic\remote_train\scripts\recover_gullix_bridge.ps1"
 $ConsoleUrl = "http://127.0.0.1:8765"
 
 function Try-CheckAndOpen {
@@ -24,14 +25,21 @@ function Try-CheckAndOpen {
 
 if (-not (Try-CheckAndOpen)) {
     Write-Host "============================================================" -ForegroundColor Yellow
-    Write-Host "  当前未能连上 ZZZ-RTX5070（换 Wi-Fi 或电脑休眠唤醒后常见）" -ForegroundColor Yellow
-    Write-Host "  请按下面 2 步恢复：" -ForegroundColor Yellow
-    Write-Host "    1. 打开桌面 Gullix 客户端 ->「设备」页点击重连 ZZZ#gullix_zzz" -ForegroundColor White
-    Write-Host "    2. 在「服务」页确认 127.0.0.1:2222 和 127.0.0.1:8765 已开启" -ForegroundColor White
-    Write-Host "  （若校园网/公共 Wi-Fi 频繁断线，可在两端安装 Tailscale 作为自动重连备选）" -ForegroundColor DarkGray
+    Write-Host "  当前未能连上 ZZZ-RTX5070（换 Wi-Fi / 休眠唤醒 / Gullix 端口残留占用）" -ForegroundColor Yellow
+    Write-Host "  请选择恢复方式：" -ForegroundColor Yellow
+    Write-Host "    [1] 我已在 Gullix 重连 ZZZ#gullix_zzz 并开启 2222/8765，立即重试 (直接回车)" -ForegroundColor White
+    Write-Host "    [2] 自动清理 Gullix 残留核心占用 (-RestartGullix) 并等待双端口恢复" -ForegroundColor White
+    Write-Host "    [3] SSH(2222) 已通但 8765 未开，启用 SSH 备用 8765 转发 (-SshFallback8765)" -ForegroundColor White
+    Write-Host "    [n] 退出" -ForegroundColor DarkGray
     Write-Host "============================================================" -ForegroundColor Yellow
-    $retry = Read-Host "重连好 Gullix 后直接按回车立即重试（输入 n 退出）"
-    if ($retry -ne "n" -and $retry -ne "N") {
+    $choice = Read-Host "请输入选项 (1/2/3/n，默认 1)"
+    if ($choice -eq "2") {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $RecoverScript -RestartGullix -WaitReady
+        Try-CheckAndOpen | Out-Null
+    } elseif ($choice -eq "3") {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $RecoverScript -SshFallback8765
+        Try-CheckAndOpen | Out-Null
+    } elseif ($choice -ne "n" -and $choice -ne "N") {
         Try-CheckAndOpen | Out-Null
     }
 }

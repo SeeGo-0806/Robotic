@@ -14,6 +14,19 @@ param(
 
 $ErrorActionPreference = "Continue"
 
+function Get-LocalPortOwner {
+    param([int]$TargetPort)
+    $c = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object {
+        $_.LocalPort -eq $TargetPort -and ($_.LocalAddress -in @("127.0.0.1", "0.0.0.0", "::1", "::"))
+    } | Select-Object -First 1
+    if (-not $c) { return $null }
+    $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+    return [PSCustomObject]@{
+        Pid         = [int]$c.OwningProcess
+        ProcessName = if ($p) { $p.ProcessName } else { "PID-$($c.OwningProcess)" }
+    }
+}
+
 function Test-LocalPort {
     param([string]$TargetHost, [int]$TargetPort, [int]$TimeoutMs = 500)
     $client = New-Object System.Net.Sockets.TcpClient
@@ -29,6 +42,35 @@ function Test-LocalPort {
         return $false
     } finally {
         $client.Close()
+    }
+}
+
+function Test-SshBanner {
+    param([int]$TargetPort, [int]$TimeoutMs = 2500)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect("127.0.0.1", $TargetPort, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false) -or -not $client.Connected) { return $false }
+        $client.EndConnect($iar)
+        $client.ReceiveTimeout = $TimeoutMs
+        $buf = New-Object byte[] 64
+        $n = $client.GetStream().Read($buf, 0, $buf.Length)
+        if ($n -le 0) { return $false }
+        return ([System.Text.Encoding]::ASCII.GetString($buf, 0, $n) -match '^SSH-2\.0-')
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
+function Test-ZzzHttpHealth {
+    param([int]$TargetPort)
+    try {
+        $r = Invoke-WebRequest -Uri "http://127.0.0.1:$TargetPort/api/health" -TimeoutSec 3 -UseBasicParsing -ErrorAction Stop
+        return ($r.StatusCode -eq 200)
+    } catch {
+        return $false
     }
 }
 
@@ -62,17 +104,39 @@ if ($gullixProcs) {
     Write-Host "[INFO] 未检测到运行中的 Gullix 进程（如选用 Gullix，请从 https://2t2t.top/download.html 安装并启动）。" -ForegroundColor Yellow
 }
 
-$sshPortOpen = Test-LocalPort -TargetHost "127.0.0.1" -TargetPort $GullixSshPort
-$zzzPortOpen = Test-LocalPort -TargetHost "127.0.0.1" -TargetPort $GullixZzzPort
+$sshOwner = Get-LocalPortOwner -TargetPort $GullixSshPort
+$zzzOwner = Get-LocalPortOwner -TargetPort $GullixZzzPort
+$sshPortOpen = ($null -ne $sshOwner) -or (Test-LocalPort -TargetHost "127.0.0.1" -TargetPort $GullixSshPort)
+$zzzPortOpen = ($null -ne $zzzOwner) -or (Test-LocalPort -TargetHost "127.0.0.1" -TargetPort $GullixZzzPort)
+$hasGhostPort = $false
+
 if ($sshPortOpen) {
-    Write-Host "[OK]   本机映射端口 127.0.0.1:$GullixSshPort (SSH 隧道) 已监听" -ForegroundColor Green
+    $ownerText = if ($sshOwner) { "$($sshOwner.ProcessName) PID=$($sshOwner.Pid)" } else { "未知进程" }
+    if (Test-SshBanner -TargetPort $GullixSshPort) {
+        Write-Host "[OK]   本机映射端口 127.0.0.1:$GullixSshPort (SSH 隧道) 真实握手通过 [$ownerText]" -ForegroundColor Green
+    } else {
+        $hasGhostPort = $true
+        Write-Host "[WARN] 本机端口 127.0.0.1:$GullixSshPort 虽在监听 [$ownerText]，但 SSH 握手失败（疑似 Gullix 断线残留占用/假通）！" -ForegroundColor Yellow
+    }
 } else {
     Write-Host "[INFO] 本机 127.0.0.1:$GullixSshPort 未监听（如走 Gullix 服务共享，请将 Ubuntu:22 映射到此端口）" -ForegroundColor DarkGray
 }
+
 if ($zzzPortOpen) {
-    Write-Host "[OK]   本机映射端口 127.0.0.1:$GullixZzzPort (zzz-train) 已监听" -ForegroundColor Green
+    $ownerText = if ($zzzOwner) { "$($zzzOwner.ProcessName) PID=$($zzzOwner.Pid)" } else { "未知进程" }
+    if (Test-ZzzHttpHealth -TargetPort $GullixZzzPort) {
+        Write-Host "[OK]   本机映射端口 127.0.0.1:$GullixZzzPort (zzz-train) /api/health 响应正常 [$ownerText]" -ForegroundColor Green
+    } else {
+        $hasGhostPort = $true
+        Write-Host "[WARN] 本机端口 127.0.0.1:$GullixZzzPort 虽在监听 [$ownerText]，但 /api/health 无响应（疑似 Gullix 断线残留占用/假通）！" -ForegroundColor Yellow
+    }
 } else {
     Write-Host "[INFO] 本机 127.0.0.1:$GullixZzzPort 未监听（如走 Gullix 服务共享，请将 Ubuntu:8765 映射到此端口）" -ForegroundColor DarkGray
+}
+
+if ($hasGhostPort) {
+    Write-Host "[提示] 检测到假通/残留端口占用，请运行自动恢复脚本：" -ForegroundColor Yellow
+    Write-Host "       powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\recover_gullix_bridge.ps1 -RestartGullix -WaitReady" -ForegroundColor White
 }
 
 $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue

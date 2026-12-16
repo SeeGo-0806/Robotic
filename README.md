@@ -39,10 +39,10 @@ C:\Robotic\
 │   ├── vendor_sdk\                          # 原厂双臂 SDK + 官方示例与文档 [独立 .git，主仓忽略]
 │   └── my_courses\                          # 个人实战课程脚本 (01 / 02a~c / 03a~b) 与笔记
 ├── remote_train\                            # 【业务线 ④：远程 RTX 5070 (ZZZ) 联机训练桥接】 -> 工具: 全局 zzz CLI
-│   ├── README.md                            # Gullix + SSH + ZZZ 三层联机与日常提交完整手册
+│   ├── README.md                            # Gullix + SSH + ZZZ 三层联机、上传容错与断线恢复完整手册
 │   ├── configs\                             # 连接配置模板 (*.local.yaml 自动忽略，不入库)
 │   ├── jobs\                                # 远程任务参数模板 (YOLO11-Seg 等)
-│   ├── scripts\                             # run_remote_task / zzz_grasp_workflow / open_5070_console / sync_check / deploy_zzz_via_ssh / setup_ssh_client
+│   ├── scripts\                             # run_remote_task / zzz_grasp_workflow / recover_gullix_bridge / open_5070_console / sync_check / deploy_zzz_via_ssh / setup_ssh_client
 │   └── ubuntu\                              # Ubuntu 5070 端幂等初始化 (bootstrap_5070ti.sh) 与健康自愈 (check_5070_node.sh)
 ├── hardware\                                # 【共享硬件底座】
 │   ├── configs\safety_limits.yaml           # 上位机与所有部署脚本唯一共用的安全限位与 MIT 增益表
@@ -77,8 +77,12 @@ C:\Robotic\
 - **图形化/零记忆启动**：直接双击 `workspaces\launchers\00_防错启动总菜单.bat`，或按需双击单项启动器：
   - `01_启动上位机_V4_msdk.bat` / `02_D405采图_msdk.bat` / `04_真机目标抓取预览_msdk.bat`
   - `06_启动XAnyLabeling标注_grasp_train.bat` / `07_交互指令视觉悬停_msdk.bat`
-  - `05_远程5070Ti联机体检_zzz.bat` / **`08_打开5070训练控制台_zzz.bat`**（换 Wi-Fi 断线自动提示重连）
-- **通用一键把任意小训练丢给远程 5070**：
+  - `05_远程5070Ti联机体检_zzz.bat` / **`08_打开5070训练控制台_zzz.bat`**（换 Wi-Fi 断线或 Gullix 端口残留占用时支持一键诊断恢复）
+- **Gullix 断线端口残留占用（假通）快速恢复**：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\recover_gullix_bridge.ps1 -RestartGullix -WaitReady
+  ```
+- **通用一键把任意小训练丢给远程 5070**（默认 `1 MB` 分片断点续传 + 超时重试 + SHA-256 完整性校验）：
   ```powershell
   powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\run_remote_task.ps1 `
       -Name "my_exp" -CodeDir "C:\Robotic\..." -Env "conda:train5070_yolo" `
