@@ -100,6 +100,7 @@ from studio.drivers.tactile_driver import TactileDriverWorker, list_serial_ports
 from studio.sim.scene_builder import build_workbench_model
 from studio.sim.sim_workers import d405_render_worker, mujoco_sim_worker, unproject_pixel_to_world
 from studio.tactile.finger_tactile import AliciaMFingerTactileMapper
+from studio.tactile.gripper_force_ctrl import TactileFeatures, extract_features_from_real_60pt
 from studio.ui_qt.advanced_dialog import AdvancedSettingsDialog
 from studio.ui_qt.camera_widget import InteractiveCameraCanvas
 from studio.ui_qt.home_page import HomePageWidget
@@ -239,6 +240,11 @@ class AliciaStudioV4Window(QMainWindow):
         self._last_plugin_seq = -1
         self._last_sync_angles: Optional[List[float]] = None
         self._last_sync_grip: float = -1.0
+        self._last_force_lbl_text = ""
+        self._last_force_lbl_state = ""
+
+        # 将实时 60 点压触特征源接入真机控制器（供 50 Hz 连续自适应力控与搬运防滑闭环实时消费）
+        self.real_ctrl.attach_tactile_source(self._read_real_tactile_features)
 
         # 复用高级/标定组件并直接嵌入单窗「⚙ MIT/标定」页（告别浮窗遮挡与拖出屏幕）
         self.adv_dialog = AdvancedSettingsDialog(self.safety, self.T_link6_cam_cv, self)
@@ -560,6 +566,24 @@ class AliciaStudioV4Window(QMainWindow):
         jgrid.addWidget(self.grip_val_lbl, 6, 4)
         g2.addLayout(jgrid)
 
+        # V5.3 极简单行：连续自适应压触力控（自动识别硬/软/易形变物体 + 搬运全程保力防滑）
+        fc_row = QHBoxLayout()
+        fc_row.setSpacing(6)
+        self.adaptive_grasp_btn = QPushButton("🤏 自适应夹取")
+        self.adaptive_grasp_btn.setObjectName("primaryBtn")
+        self.adaptive_grasp_btn.setFixedHeight(26)
+        fc_row.addWidget(self.adaptive_grasp_btn)
+
+        self.adaptive_release_btn = QPushButton("柔顺松开")
+        self.adaptive_release_btn.setFixedHeight(26)
+        fc_row.addWidget(self.adaptive_release_btn)
+
+        self.force_ctrl_lbl = QLabel("压触力控: 待机")
+        self.force_ctrl_lbl.setStyleSheet("color: #8b949e; font-size: 11px;")
+        self.force_ctrl_lbl.setWordWrap(False)
+        fc_row.addWidget(self.force_ctrl_lbl, 1)
+        g2.addLayout(fc_row)
+
         qrow = QHBoxLayout()
         self.home_btn = QPushButton("安全回零")
         self.ready_btn = QPushButton("悬停预备")
@@ -690,7 +714,9 @@ class AliciaStudioV4Window(QMainWindow):
         self.home_btn.clicked.connect(self._on_go_home)
         self.ready_btn.clicked.connect(self._on_preset_ready)
         self.park_btn.clicked.connect(self._on_safe_park_pose)
-        self.open_grip_btn.clicked.connect(lambda: self._dispatch_joint_or_gripper(gripper=950.0))
+        self.open_grip_btn.clicked.connect(self._on_adaptive_release)
+        self.adaptive_grasp_btn.clicked.connect(self._on_adaptive_grasp)
+        self.adaptive_release_btn.clicked.connect(self._on_adaptive_release)
         self.ik_go_btn.clicked.connect(self._on_ik_move)
 
         self.wp_add_btn.clicked.connect(self._on_add_waypoint)
@@ -1186,6 +1212,9 @@ class AliciaStudioV4Window(QMainWindow):
                 if cur_page == PAGE_WORKBENCH:
                     self.tactile_widget.update_from_contacts(self.latest_left_contacts, self.latest_right_contacts)
                     self._sync_ui_readouts()
+                    gf = latest_st.get("gripper_force")
+                    if isinstance(gf, dict):
+                        self._update_force_ctrl_label(str(gf.get("state", "IDLE")), str(gf.get("message", "压触力控待机")))
                 elif cur_page == PAGE_LESSON:
                     self._current_T_base_cam_cv()
                     self.lesson_page.update_robot_readout(
@@ -1257,6 +1286,7 @@ class AliciaStudioV4Window(QMainWindow):
 
                 if cur_page == PAGE_WORKBENCH:
                     self._sync_ui_readouts()
+                    self._update_force_ctrl_label(tel.gripper_force_state, tel.gripper_force_msg)
                 elif cur_page == PAGE_LESSON:
                     self.lesson_page.update_robot_readout(self.latest_angles_deg, tel.link6_pos, self.latest_tool_rpy)
                 elif cur_page == PAGE_CALIB:
@@ -1671,6 +1701,72 @@ class AliciaStudioV4Window(QMainWindow):
 
     def _on_safe_park_pose(self) -> None:
         self._dispatch_joint_or_gripper(joints_deg=list(self.safety.safe_park_joints_deg), gripper=900.0, sync_plan=True)
+
+    # ------------------------------------------------------------------
+    # V5.3 连续自适应压触力控（仿真与真机 1:1 统一入口）
+    # ------------------------------------------------------------------
+    def _read_real_tactile_features(self) -> TactileFeatures:
+        snap = self.tactile_worker.get_snapshot()
+        return extract_features_from_real_60pt(
+            left_60_mn=snap.left_60_mn,
+            right_60_mn=snap.right_60_mn,
+            connected_left=snap.connected_left,
+            connected_right=snap.connected_right,
+            taxels_left_mm=self.tactile_mapper.taxels.get("left"),
+            taxels_right_mm=self.tactile_mapper.taxels.get("right"),
+            timestamp=snap.timestamp,
+        )
+
+    def _update_force_ctrl_label(self, state: str, message: str) -> None:
+        if state != self._last_force_lbl_state:
+            self._last_force_lbl_state = state
+            color_map = {
+                "HOLDING": "#3fb950",
+                "APPROACHING": "#58a6ff",
+                "PROBING": "#d29922",
+                "RELEASING": "#79c0ff",
+                "EMPTY": "#d29922",
+                "SAFETY_STOP": "#f85149",
+            }
+            col = color_map.get(state, "#8b949e")
+            self.force_ctrl_lbl.setStyleSheet(f"color: {col}; font-size: 11px; font-weight: {'bold' if state != 'IDLE' else 'normal'};")
+        short_msg = message if len(message) <= 58 else (message[:57] + "…")
+        if short_msg != self._last_force_lbl_text:
+            self._last_force_lbl_text = short_msg
+            self.force_ctrl_lbl.setText(short_msg)
+            self.force_ctrl_lbl.setToolTip(message)
+
+    def _on_adaptive_grasp(self) -> None:
+        if not self.is_enabled:
+            self.statusBar().showMessage("⚠ 请先使能机械臂后再启动自适应压触夹取")
+            return
+        if self.is_real_mode and self.real_ctrl.is_connected:
+            if not self.tactile_worker.is_connected:
+                QMessageBox.warning(
+                    self,
+                    "需先连接压触电子皮肤",
+                    "请先在左下角「压触电子皮肤」栏点击「扫描」并「连接」压触串口，\n"
+                    "空载点击「归零」后再执行自适应夹取（防止无力反馈盲压物体）。",
+                )
+                return
+            self.real_ctrl.start_adaptive_grasp()
+            self.statusBar().showMessage("🤏 已启动真机 50 Hz 连续自适应压触抓取（轻触 → 0.35s 刚度/形变辨识 → 恒力防滑）")
+        else:
+            self._send_sim_cmd({"type": "adaptive_grasp_start"})
+            self.statusBar().showMessage("🤏 已启动仿真 1:1 连续自适应压触抓取")
+
+    def _on_adaptive_release(self) -> None:
+        if not self.is_enabled:
+            return
+        if self.is_real_mode and self.real_ctrl.is_connected:
+            st = self.real_ctrl.get_gripper_force_status()
+            if st.state in ("APPROACHING", "PROBING", "HOLDING", "RELEASING"):
+                self.real_ctrl.release_adaptive_grasp(950.0)
+            else:
+                self._dispatch_joint_or_gripper(gripper=950.0)
+        else:
+            self._send_sim_cmd({"type": "adaptive_grasp_release", "g_open": 950.0})
+        self.statusBar().showMessage("已下发夹爪柔顺松开指令")
 
     def _on_ik_move(self) -> None:
         xyz = [self.ik_x_sb.value(), self.ik_y_sb.value(), self.ik_z_sb.value()]

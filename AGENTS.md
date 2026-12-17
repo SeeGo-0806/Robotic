@@ -9,8 +9,9 @@
 
 | 业务线 | 目录 | 允许使用的本机环境 |
 | :--- | :--- | :--- |
-| ① 实验室上位机 V4 | `apps/studio/`、`launch_studio.py` | **`msdk`** (`C:\AGY\Miniconda3\envs\msdk\python.exe`) |
-| ② 目标抓取 — 采图与真机部署 | `projects/grasp/01_data_collection/`、`projects/grasp/03_inference_deploy/` | **`msdk`** |
+| **Layer 1 跨机底层控制底座** | `packages/robot_core/`（无 UI、可 pip 安装；4 大硬件 Adapter + YAML 档案 + S 曲线 + 最小充分力压触力控） | **`msdk`**（纯数值/Mock 亦可在任意 Python/Linux 环境运行） |
+| **Layer 2** ① 实验室上位机 V5 | `apps/studio/`、`launch_studio.py`（薄可视化交互壳，复用 `robot_core`） | **`msdk`** (`C:\AGY\Miniconda3\envs\msdk\python.exe`) |
+| **Layer 3** ② 目标抓取 — 采图与真机部署 | `projects/grasp/01_data_collection/`、`projects/grasp/03_inference_deploy/`（直接调用 `robot_core`） | **`msdk`** |
 | ② 目标抓取 — 标注与模型训练 | `projects/grasp/02_model_training/` | **`grasp_train`** (`C:\AGY\Miniconda3\envs\grasp_train\python.exe`)；远程 Ubuntu 5070 Ti 用 `conda:train5070_yolo` |
 | ③ 原厂 SDK 与自建课程 | `tutorials/vendor_sdk/`、`tutorials/my_courses/` | **`msdk`** |
 | ④ 远程 5070 Ti 联机训练桥接 | `remote_train/` | 全局 **`zzz`** CLI（无需激活 Conda） |
@@ -22,7 +23,7 @@
 2. **禁止在 `grasp_train` 中直接控制真机串口或启动上位机**。
 3. **新增入口脚本必须接入 `shared/env_guard.py`** 的 `require_env(...)`，防止人工或 AI 误用错误解释器运行。
 4. 运行会导入 `alicia_m_sdk` 的脚本时，将当前工作目录设为 `C:\Robotic\runtime_logs\`（或使用 `prepare_runtime_logs_dir()`），防止在源码目录散落 `logs/`。
-5. `msdk` 与 `grasp_train` 均已通过 `robotic_workspace.pth` 注册 `C:\Robotic`（`msdk` 同时注册 `C:\Robotic\apps`），因此 `import shared` 与 `import studio` 可直接导入。
+5. `msdk` 与 `grasp_train` 均已通过 `robotic_workspace.pth` 注册 `C:\Robotic` 与 `C:\Robotic\packages\robot_core`（`msdk` 同时注册 `C:\Robotic\apps`），因此 `import robot_core`、`import shared` 与 `import studio` 可直接导入。
 
 ## 3. 路径、大文件与 Windows 脚本规范
 

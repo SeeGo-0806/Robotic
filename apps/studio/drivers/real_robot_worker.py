@@ -35,6 +35,13 @@ from studio.core.smooth_motion import (
     MultiAxisSCurveTrajectory,
     user_speed_to_rad_s,
 )
+from studio.tactile.gripper_force_ctrl import (
+    AdaptiveTactileGripperController,
+    GripperForceStatus,
+    TactileFeatures,
+    TactileGraspProfile,
+    TactileGraspProfileManager,
+)
 
 
 @contextmanager
@@ -103,6 +110,10 @@ class RobotTelemetry:
     inertia_ff_enabled: bool = True
     dynamics_calibrated: bool = False
     dynamics_profile_id: str = ""
+    gripper_force_state: str = "IDLE"
+    gripper_force_mn: float = 0.0
+    gripper_target_force_mn: float = 0.0
+    gripper_force_msg: str = "压触力控待机"
     poll_hz: float = 0.0
     timestamp: float = 0.0
     status_msg: str = "真机未连接"
@@ -127,6 +138,7 @@ class RealRobotController:
         self._kp7: List[float] = list(safety.mit_kp_per_joint_default)
         self._kd7: List[float] = list(safety.mit_kd_per_joint_default)
         self._speed: float = float(safety.real_default_speed)
+        self._gripper_speed: float = 120.0
         self._active_speed_band: str = ""
         self._auto_schedule_mit: bool = True
         self._gravity_comp: bool = True
@@ -159,6 +171,16 @@ class RealRobotController:
         )
         # 锁存的期望目标关节角（解决调夹爪时用已下垂的实际角覆盖目标导致 -Z 棘轮下坠！）
         self._latched_target_deg: Optional[List[float]] = None
+
+        # V5.3 50 Hz 连续自适应压触力控器（真机空闲保持与 MoveL/Arch 搬运中同步保力防滑）
+        self._tactile_source: Optional[Callable[[], TactileFeatures]] = None
+        self._force_ctrl = AdaptiveTactileGripperController(TactileGraspProfileManager().profile)
+        self._force_on_done: Optional[Callable[[GripperForceStatus], None]] = None
+        self._last_force_tick_t: float = 0.0
+        # Alicia-M FW108 实测特性：M7 夹爪存在 ~10 units 帧间变化死区，
+        # 仅当累计变化 |g_cmd - _m7_last_sent_g| >= 12.0 时下发新目标，保证每步 100% 稳定触发不失步！
+        self._m7_last_sent_g: Optional[float] = None
+        self._m7_min_step_u: float = 12.0
 
         self._telemetry = RobotTelemetry(
             kps=list(self._kp7),
@@ -226,10 +248,139 @@ class RealRobotController:
                 inertia_ff_enabled=t.inertia_ff_enabled,
                 dynamics_calibrated=t.dynamics_calibrated,
                 dynamics_profile_id=t.dynamics_profile_id,
+                gripper_force_state=t.gripper_force_state,
+                gripper_force_mn=t.gripper_force_mn,
+                gripper_target_force_mn=t.gripper_target_force_mn,
+                gripper_force_msg=t.gripper_force_msg,
                 poll_hz=t.poll_hz,
                 timestamp=t.timestamp,
                 status_msg=t.status_msg,
             )
+
+    # ------------------------------------------------------------------
+    # V5.3 连续自适应压触力控接口（供上位机、AliciaControlPack 与标定脚本共用）
+    # ------------------------------------------------------------------
+    def attach_tactile_source(self, source_fn: Optional[Callable[[], TactileFeatures]]) -> None:
+        """注入实时压触特征读取回调（线程安全），供 50 Hz 闭环力控与搬运防滑实时读取。"""
+        with self._lock:
+            self._tactile_source = source_fn
+
+    def reload_tactile_profile(self, profile: Optional[TactileGraspProfile] = None) -> TactileGraspProfile:
+        """热重载压触自适应力控标定表（hardware/calibration/tactile_grasp_profile.yaml）。"""
+        prof = profile if profile is not None else TactileGraspProfileManager().load()
+        with self._lock:
+            self._force_ctrl.profile = prof
+        return prof
+
+    def get_gripper_force_status(self) -> GripperForceStatus:
+        with self._lock:
+            return self._force_ctrl.get_status()
+
+    def start_adaptive_grasp(
+        self,
+        on_done: Optional[Callable[[GripperForceStatus], None]] = None,
+    ) -> None:
+        """启动全自动连续自适应压触抓取（轻触 -> 0.35s 刚度/形变辨识 -> 50 Hz 恒力导纳 + 搬运防滑）。"""
+        self._cancel_traj_evt.set()
+        self._enqueue({"type": "adaptive_grasp_start", "on_done": on_done})
+
+    def release_adaptive_grasp(self, g_open: float = 950.0) -> None:
+        """平稳松开物体并退出压触恒力保持。"""
+        self._enqueue({"type": "adaptive_grasp_release", "g_open": float(np.clip(g_open, 0.0, 1000.0))})
+
+    def stop_adaptive_grasp(self) -> None:
+        """立即退出压触恒力闭环（夹爪保持在当前开合度）。"""
+        self._enqueue({"type": "adaptive_grasp_stop"})
+
+    def _sync_force_telemetry(self, st: GripperForceStatus) -> None:
+        with self._lock:
+            self._telemetry.gripper_force_state = st.state
+            self._telemetry.gripper_force_mn = float(st.force_mn)
+            self._telemetry.gripper_target_force_mn = float(st.target_force_mn)
+            self._telemetry.gripper_force_msg = st.message
+
+    def _step_adaptive_gripper_once(
+        self,
+        dt: float,
+        send_frame: bool = True,
+    ) -> Optional[Tuple[float, float, GripperForceStatus]]:
+        """执行单步 50 Hz 压触导纳闭环；send_frame=True 时随锁存 6 轴重力前馈同帧下发，零 -Z 下坠。"""
+        if not self._force_ctrl.is_active or not self._telemetry.enabled or self._robot is None:
+            return None
+
+        fast = self.read_fast_cached_state()
+        if fast is not None:
+            g_actual = float(fast[4])
+            m7_temp = float(fast[3][6]) if len(fast[3]) > 6 else 0.0
+        else:
+            tel = self.get_telemetry()
+            g_actual = float(tel.gripper)
+            m7_temp = float(tel.temperatures_c[6]) if len(tel.temperatures_c) > 6 else 0.0
+
+        with self._lock:
+            src_fn = self._tactile_source
+        if src_fn is not None:
+            try:
+                feat = src_fn()
+            except Exception:
+                feat = TactileFeatures(valid=False)
+        else:
+            feat = TactileFeatures(valid=False)
+
+        prev_state = self._force_ctrl.state
+        g_cmd, kp7_cmd, st = self._force_ctrl.step(dt, g_actual, feat, m7_temp_c=m7_temp)
+
+        with self._lock:
+            self._kp7[6] = float(np.clip(kp7_cmd, 100.0, 240.0))
+            self._telemetry.kps = list(self._kp7)
+            self._telemetry.gripper_force_state = st.state
+            self._telemetry.gripper_force_mn = float(st.force_mn)
+            self._telemetry.gripper_target_force_mn = float(st.target_force_mn)
+            self._telemetry.gripper_force_msg = st.message
+            kp7 = list(self._kp7)
+            kd7 = list(self._kd7)
+            on_done = self._force_on_done if (prev_state != st.state and st.state in ("HOLDING", "EMPTY", "SAFETY_STOP")) else None
+            if on_done is not None:
+                self._force_on_done = None
+
+        g_cmd_clamped = float(np.clip(g_cmd, 0.0, 1000.0))
+        if self._m7_last_sent_g is None:
+            self._m7_last_sent_g = float(g_actual)
+        delta_wire = abs(g_cmd_clamped - self._m7_last_sent_g)
+        force_fire = (
+            (delta_wire >= self._m7_min_step_u)
+            or (st.state == "SAFETY_STOP" and delta_wire >= 1.0)
+            or (prev_state == "RELEASING" and st.state == "IDLE" and delta_wire >= 1.0)
+        )
+        if force_fire:
+            self._m7_last_sent_g = g_cmd_clamped
+
+        if send_frame and force_fire:
+            # 实测 FW108 M7：使用带平滑插值速度的 6 地址 MIT 帧（附带锁存 6 轴目标角 + SysID 重力前馈）
+            # 在 12u 步进下 10/10 精确跟踪且 6 轴零 -Z 下坠！
+            q_hold_deg = self.get_latched_target_deg()
+            tau_ff = self.compute_gravity_torque_7(np.deg2rad(q_hold_deg))
+            g_spd_use = 150.0 if st.state in ("RELEASING", "IDLE", "SAFETY_STOP") else 80.0
+            self._robot.set_robot_state(
+                target_joints=q_hold_deg,
+                gripper_value=float(self._m7_last_sent_g),
+                joint_format="deg",
+                speed=20.0,
+                gripper_speed=g_spd_use,
+                wait_for_completion=False,
+                use_interpolation=True,
+                kp=kp7,
+                kd=kd7,
+                torque=tau_ff,
+                vel_ref=[0.0] * 7,
+            )
+
+        if on_done is not None:
+            try:
+                on_done(st)
+            except Exception:
+                pass
+        return float(self._m7_last_sent_g), kp7_cmd, st
 
     def get_dynamics_profile(self) -> Any:
         with self._lock:
@@ -398,6 +549,13 @@ class RealRobotController:
             self._enqueue({"type": "apply_mit_gains", "kp": list(kp7), "kd": list(kd7)})
         return safe_spd, bkey, list(self._kp7), list(self._kd7), float(self._gravity_scale)
 
+    def set_gripper_speed(self, gripper_speed: float) -> float:
+        """设置夹爪开合速度（安全限幅 20~300，供上位机与抓取控制台共用）。"""
+        safe_gspd = float(np.clip(gripper_speed, 20.0, 300.0))
+        with self._lock:
+            self._gripper_speed = safe_gspd
+        return safe_gspd
+
     def set_gravity_comp(self, enabled: bool, scale: Optional[float] = None) -> None:
         with self._lock:
             self._gravity_comp = bool(enabled)
@@ -540,12 +698,13 @@ class RealRobotController:
         with self._lock:
             kp7 = list(self._kp7)
             kd7 = list(self._kd7)
+            g_spd = float(self._gripper_speed)
         self._robot.set_robot_state(
             target_joints=q_hold_deg,
             gripper_value=g_clamped,
             joint_format="deg",
             speed=max(15.0, float(speed)),
-            gripper_speed=120.0,
+            gripper_speed=g_spd,
             wait_for_completion=False,
             use_interpolation=True,
             kp=kp7,
@@ -751,6 +910,17 @@ class RealRobotController:
                         self._latched_target_deg = [float(x) for x in q_cmd_deg]
                         self._telemetry.target_angles_deg = [float(x) for x in q_cmd_deg]
 
+                    # 若当前处于压触恒力抓取态 (HOLDING)，搬运全程同步 50 Hz 闭环保力 + CoP 防滑补力！
+                    g_use_tick = float(g_cur)
+                    kp7_use_tick = float(kp7[6])
+                    if self._force_ctrl.state == "HOLDING":
+                        if tick % 2 == 0:
+                            fc_res = self._step_adaptive_gripper_once(dt=0.020, send_frame=False)
+                            if fc_res is not None:
+                                g_cur = float(fc_res[0])
+                        g_use_tick = float(self._m7_last_sent_g if self._m7_last_sent_g is not None else self._force_ctrl.g_cmd)
+                        kp7_use_tick = float(self._force_ctrl.kp7_cmd)
+
                     params = [
                         MitParams(
                             pos_ref=float(q_cmd_rad[i]),
@@ -763,10 +933,10 @@ class RealRobotController:
                     ]
                     params.append(
                         MitParams(
-                            pos_ref=float(g_cur),
+                            pos_ref=g_use_tick,
                             vel_ref=0.0,
                             t_ref=0.0,
-                            kp=float(kp7[6]),
+                            kp=kp7_use_tick,
                             kd=float(kd7[6]),
                         )
                     )
@@ -793,8 +963,13 @@ class RealRobotController:
                     self._latched_target_deg = list(q_end_deg)
                     self._telemetry.target_angles_deg = list(q_end_deg)
                 if gripper_end is not None:
+                    self._force_ctrl.stop()
+                    self._sync_force_telemetry(self._force_ctrl.get_status())
                     self._send_latched_gripper_only(gripper_end, speed)
                     time.sleep(0.30)
+                elif self._force_ctrl.state == "HOLDING":
+                    # 搬运完毕继续交由主循环 50 Hz 压触恒力接管，不覆写夹爪开合度
+                    pass
                 else:
                     self._send_latched_gripper_only(g_cur, speed)
                 self._poll_once(include_pose=True)
@@ -871,11 +1046,15 @@ class RealRobotController:
                         break
                     ctype = cmd.get("type")
                     if ctype == "shutdown":
+                        self._force_ctrl.stop()
+                        self._sync_force_telemetry(self._force_ctrl.get_status())
                         if cmd.get("park_first") and self._telemetry.enabled:
                             self._safe_park()
                         self._stop_evt.set()
                         break
                     elif ctype == "estop":
+                        self._force_ctrl.stop()
+                        self._sync_force_telemetry(self._force_ctrl.get_status())
                         try:
                             self._poll_once(include_pose=False)
                             cur = self.get_telemetry()
@@ -885,6 +1064,34 @@ class RealRobotController:
                             self._send_latched_gripper_only(cur.gripper, speed=10.0)
                         except Exception:
                             pass
+                    elif ctype == "adaptive_grasp_start":
+                        if not self._telemetry.enabled:
+                            cb = cmd.get("on_done")
+                            if callable(cb):
+                                cb(self._force_ctrl.get_status())
+                            continue
+                        fast_g = self.read_fast_cached_state()
+                        g0 = float(fast_g[4]) if fast_g is not None else float(self.get_telemetry().gripper)
+                        with self._lock:
+                            self._force_on_done = cmd.get("on_done")
+                        st0 = self._force_ctrl.start_grasp(g0)
+                        self._m7_last_sent_g = g0
+                        self._last_force_tick_t = time.perf_counter()
+                        self._sync_force_telemetry(st0)
+                    elif ctype == "adaptive_grasp_release":
+                        fast_g = self.read_fast_cached_state()
+                        g0 = float(fast_g[4]) if fast_g is not None else float(self.get_telemetry().gripper)
+                        with self._lock:
+                            self._force_on_done = None
+                        st0 = self._force_ctrl.start_release(g0, g_open=float(cmd.get("g_open", 950.0)))
+                        self._m7_last_sent_g = g0
+                        self._last_force_tick_t = time.perf_counter()
+                        self._sync_force_telemetry(st0)
+                    elif ctype == "adaptive_grasp_stop":
+                        with self._lock:
+                            self._force_on_done = None
+                        self._force_ctrl.stop()
+                        self._sync_force_telemetry(self._force_ctrl.get_status())
                     elif ctype == "enable":
                         en = bool(cmd["enabled"])
                         try:
@@ -896,6 +1103,8 @@ class RealRobotController:
                                     self._latched_target_deg = list(cur_d)
                                     self._telemetry.target_angles_deg = list(cur_d)
                             else:
+                                self._force_ctrl.stop()
+                                self._sync_force_telemetry(self._force_ctrl.get_status())
                                 self._robot.disable_robot()
                             with self._lock:
                                 self._telemetry.enabled = en
@@ -972,6 +1181,9 @@ class RealRobotController:
                                 ok_m = False
                         elif grip is not None:
                             # 仅调夹爪：锁存目标角 + 保持重力前馈，绝不向 -Z 下坠！
+                            if self._force_ctrl.is_active:
+                                self._force_ctrl.stop()
+                                self._sync_force_telemetry(self._force_ctrl.get_status())
                             self._send_latched_gripper_only(grip, speed=spd)
                             if cmd.get("wait_done"):
                                 time.sleep(0.35)
@@ -1004,9 +1216,23 @@ class RealRobotController:
                 if self._stop_evt.is_set():
                     break
 
+                # V5.3 50 Hz 实时压触自适应力控步进（空闲恒力保持 / 轻触探知 / 0.35s 刚度辨识）
+                force_active = self._force_ctrl.is_active and self._telemetry.enabled
+                if force_active:
+                    try:
+                        now_f = time.perf_counter()
+                        dt_f = now_f - self._last_force_tick_t if self._last_force_tick_t > 0 else 0.020
+                        self._last_force_tick_t = now_f
+                        self._step_adaptive_gripper_once(dt_f, send_frame=True)
+                    except Exception as exc:
+                        with self._lock:
+                            self._telemetry.gripper_force_msg = f"力控步进异常: {exc}"
+                        print(f"[RealRobotController] 压触力控步进异常: {exc}", file=sys.stderr)
+
                 try:
                     poll_cnt += 1
-                    self._poll_once(include_pose=(poll_cnt % 3 == 0))
+                    if (not force_active) or (poll_cnt % 2 == 0):
+                        self._poll_once(include_pose=(poll_cnt % 4 == 0))
                     now = time.perf_counter()
                     inst_hz = 1.0 / max(1e-4, now - t_prev)
                     t_prev = now
@@ -1016,7 +1242,8 @@ class RealRobotController:
                 except Exception:
                     pass
 
-                sleep_t = 0.032 - (time.perf_counter() - t0)
+                target_period = 0.020 if force_active else 0.032
+                sleep_t = target_period - (time.perf_counter() - t0)
                 if sleep_t > 0:
                     time.sleep(sleep_t)
         finally:

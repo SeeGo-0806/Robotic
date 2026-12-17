@@ -674,6 +674,190 @@ def test_scurve_soft_start_all_regimes_and_zero_kick() -> None:
     print(f"  ✓ PASS MoveJ (speed=45, 40°) 自动走 100Hz 7段S曲线: 共 {len(sent_frames)} 帧, 首帧速度 {v_first:.4f} rad/s → 峰值 {v_peak:.2f} rad/s (零起步阶跃!)")
 
 
+def test_tactile_adaptive_gripper_multi_material_and_slip() -> None:
+    print("\n[V5.4 测试 13] 最小充分力 50Hz 压触自适应力控（轻硬物小mN / 软弹包络 / 薄壁防扁 / 重物抬升滑移按需补力 / 搬运同帧保力）")
+    from studio.drivers.real_robot_worker import RealRobotController
+    from studio.robot_pack import AliciaControlPack
+    from studio.tactile.gripper_force_ctrl import (
+        AdaptiveTactileGripperController,
+        TactileFeatures,
+        TactileGraspProfile,
+        TactileGraspProfileManager,
+    )
+
+    def _run_virtual_material(
+        g_touch: float,
+        force_fn,
+        *,
+        active_taxels: int = 16,
+        stress_conc: float = 0.14,
+        slip_at_step: Optional[int] = None,
+        total_steps: int = 240,
+    ):
+        ctrl = AdaptiveTactileGripperController(TactileGraspProfile())
+        g_act = 820.0
+        ctrl.start_grasp(g_act)
+        dt = 0.020
+        hold_forces: List[float] = []
+        min_g_seen = 1000.0
+        cop_x = 24.0
+        slip_drop = 1.0
+
+        for step_i in range(total_steps):
+            if slip_at_step is not None and step_i == slip_at_step:
+                cop_x = 28.5     # 模拟抬升时物体滑移导致 CoP 瞬移 +4.5 mm
+                slip_drop = 0.72  # 同步切向滑移引起法向力骤降 28%
+            elif slip_at_step is not None and step_i > slip_at_step + 4:
+                slip_drop = 1.0
+
+            dg = max(0.0, g_touch - g_act)
+            f_mn = max(0.0, float(force_fn(dg, step_i, ctrl.state == "PROBING" and ctrl._probe_in_relax)) * slip_drop)
+            feat = TactileFeatures(
+                left_force_mn=f_mn,
+                right_force_mn=f_mn,
+                effective_force_mn=f_mn,
+                peak_taxel_mn=f_mn * stress_conc,
+                active_taxels=active_taxels if f_mn > 50 else 0,
+                stress_conc=stress_conc if f_mn > 50 else 0.0,
+                cop_left_mm=(cop_x, 0.0) if f_mn > 50 else None,
+                cop_right_mm=(cop_x, 0.0) if f_mn > 50 else None,
+                connected_left=True,
+                connected_right=True,
+                valid=True,
+            )
+            g_cmd, kp7_cmd, st = ctrl.step(dt, g_act, feat, m7_temp_c=36.0)
+            g_act = g_act + 0.36 * (g_cmd - g_act)
+            min_g_seen = min(min_g_seen, g_act)
+            if st.state == "HOLDING" and ctrl._hold_t > 0.65 and (slip_at_step is None or step_i < slip_at_step):
+                hold_forces.append(st.force_mn)
+
+        return ctrl.get_status(), hold_forces, min_g_seen
+
+    # 13.1 轻质硬物（木块/硬塑料盒，K=135 mN/u，小接触面 6 点，局部集中度 0.28 -> 最小充分初力小，绝不盲目硬挤！）
+    st_rigid, hf_rigid, _ = _run_virtual_material(
+        g_touch=580.0,
+        force_fn=lambda dg, _i, _rel: 135.0 * dg,
+        active_taxels=6,
+        stress_conc=0.28,
+    )
+    assert st_rigid.state == "HOLDING" and st_rigid.strategy is not None
+    assert 360.0 <= st_rigid.strategy.target_force_mn <= 650.0, f"轻硬物初力应克制轻巧: {st_rigid.strategy.target_force_mn}"
+    assert st_rigid.strategy.max_safe_force_mn >= 2800.0, f"硬物滑移防掉落天花板应留足余量: {st_rigid.strategy.max_safe_force_mn}"
+    assert st_rigid.strategy.adaptive_kp7 >= 200.0, f"硬物 Kp7 应偏刚: {st_rigid.strategy.adaptive_kp7}"
+    ripple_rigid = 100.0 * float(np.std(hf_rigid)) / max(1.0, float(np.mean(hf_rigid)))
+    assert ripple_rigid < 6.0, f"硬物恒力振荡过大: {ripple_rigid:.2f}%"
+    print(
+        f"  ✓ PASS 轻硬物最小充分力: K={st_rigid.strategy.k_eff_mn_per_u:.1f} mN/u (6点) → "
+        f"温和初力 F_tgt={st_rigid.target_force_mn:.0f}mN (纹波 {ripple_rigid:.1f}%), 防滑上限={st_rigid.strategy.max_safe_force_mn:.0f}mN"
+    )
+
+    # 13.2 软弹性体（大面积包络海绵，K=7.5 mN/u，28 个有效受力点，均匀低面压 -> 总 mN 可高于轻硬物！）
+    st_soft, hf_soft, _ = _run_virtual_material(
+        g_touch=600.0,
+        force_fn=lambda dg, _i, in_rel: (7.5 * dg) * (0.90 if in_rel else 1.0),
+        active_taxels=28,
+        stress_conc=0.14,
+    )
+    assert st_soft.state == "HOLDING" and st_soft.strategy is not None
+    assert st_soft.strategy.target_force_mn > st_rigid.strategy.target_force_mn, "大面积包络软物总 mN 应自然高于小面积轻硬物！"
+    assert st_soft.strategy.adaptive_kp7 <= 130.0, f"软物 Kp7 应自动柔顺降刚度: {st_soft.strategy.adaptive_kp7}"
+    ripple_soft = 100.0 * float(np.std(hf_soft)) / max(1.0, float(np.mean(hf_soft)))
+    assert ripple_soft < 6.0, f"软物恒力振荡过大: {ripple_soft:.2f}%"
+    print(
+        f"  ✓ PASS 软弹包络自适应: K={st_soft.strategy.k_eff_mn_per_u:.1f} mN/u (28点) → "
+        f"均匀面压 F_tgt={st_soft.target_force_mn:.0f}mN > 轻硬物 {st_rigid.target_force_mn:.0f}mN (纹波 {ripple_soft:.1f}%), Kp7={st_soft.kp7_cmd:.0f}"
+    )
+
+    # 13.3 易形变薄壁（空纸杯：前段 K=46 mN/u，压过 Δg=16 后屈服塌陷 K_late=8 mN/u）
+    st_cup, _, min_g_cup = _run_virtual_material(
+        g_touch=600.0,
+        force_fn=lambda dg, _i, in_rel: (46.0 * min(dg, 16.0) + 8.0 * max(0.0, dg - 16.0)) * (0.86 if in_rel else 1.0),
+        active_taxels=18,
+        stress_conc=0.18,
+    )
+    assert st_cup.state == "HOLDING" and st_cup.strategy is not None
+    assert st_cup.strategy.yield_ratio < 0.65, f"未检测到薄壁屈服衰减: yield_ratio={st_cup.strategy.yield_ratio}"
+    assert st_cup.strategy.target_force_mn <= 600.0, f"易形变薄壁未主动降力保护: {st_cup.strategy.target_force_mn}"
+    assert min_g_cup >= st_cup.strategy.g_min_guard - 2.0, f"薄壁被压破硬底线: min_g={min_g_cup} < {st_cup.strategy.g_min_guard}"
+    print(
+        f"  ✓ PASS 薄壁防捏扁: yield_ratio={st_cup.strategy.yield_ratio:.2f} → "
+        f"自动护形 F_tgt={st_cup.target_force_mn:.0f}mN, 守住形变底线 g={min_g_cup:.1f}≥{st_cup.strategy.g_min_guard:.1f}"
+    )
+
+    # 13.4 重硬物抬升滑移按需补力（静止轻握，抬升触发滑移才按需加力！）
+    st_slip, _, _ = _run_virtual_material(
+        g_touch=580.0,
+        force_fn=lambda dg, _i, _rel: 65.0 * dg,
+        active_taxels=10,
+        stress_conc=0.20,
+        slip_at_step=190,
+        total_steps=240,
+    )
+    assert st_slip.state == "HOLDING" and st_slip.strategy is not None
+    assert st_slip.slip_events >= 1 and st_slip.slip_boost_mn > 0.0, f"未触发抬升滑移补力: {st_slip}"
+    assert st_slip.target_force_mn <= st_slip.strategy.max_safe_force_mn + 1e-3
+    print(f"  ✓ PASS 抬升按需防滑补力: 触发 {st_slip.slip_events} 次, 补力 +{st_slip.slip_boost_mn:.0f}mN ≤ 安全上限 {st_slip.strategy.max_safe_force_mn:.0f}mN")
+
+    # 13.5 安全护栏（过温 68°C 泄压 + 空抓保护 + 无压触拒绝盲压）
+    fc_safe = AdaptiveTactileGripperController(TactileGraspProfile())
+    fc_safe.start_grasp(700.0)
+    _, _, st_nodata = fc_safe.step(0.02, 700.0, TactileFeatures(valid=False), m7_temp_c=35.0)
+    assert st_nodata.state == "SAFETY_STOP"
+
+    fc_safe.start_grasp(700.0)
+    g_hot, _, st_hot = fc_safe.step(0.02, 700.0, TactileFeatures(effective_force_mn=500.0, valid=True), m7_temp_c=68.5)
+    assert st_hot.state == "SAFETY_STOP" and g_hot > 700.0
+
+    # 13.6 YAML 持久化 + AliciaControlPack 封装 + 真机搬运同帧 50Hz 保力闭环
+    with tempfile.TemporaryDirectory() as td:
+        tmp_prof = Path(td) / "tactile_grasp_profile.yaml"
+        mgr = TactileGraspProfileManager(tmp_prof)
+        mgr.profile.k_soft_ref = 7.34
+        mgr.profile.k_rigid_ref = 128.0
+        mgr.profile.calibrated = True
+        mgr.save()
+        reloaded = TactileGraspProfileManager(tmp_prof).load()
+        assert reloaded.calibrated and abs(reloaded.k_rigid_ref - 128.0) < 0.01
+
+    pack = AliciaControlPack()
+    assert pack.robot is not None and pack.tactile is not None
+
+    # 验证真机 _execute_stream_path 搬运中实时查询 _force_ctrl 并在累计偏移 >= 12u 时通过 FW108 迟滞门控同帧补力
+    safety = SafetyGuard.load()
+    rctrl = RealRobotController(safety)
+    frames_transit = []
+
+    class _FakeMitTransit:
+        def send_mit_command(self, params):
+            frames_transit.append(params)
+
+        def set_robot_state(self, **kwargs):
+            return True
+
+        def get_robot_state(self, *_a, **_k):
+            return None
+
+    rctrl._robot = _FakeMitTransit()
+    rctrl._telemetry.control_mode = "MIT"
+    rctrl._telemetry.enabled = True
+    rctrl._telemetry.angles_deg = [0.0, -55.0, -55.0, 0.0, -45.0, 0.0]
+    rctrl._telemetry.gripper = 560.0
+    # 模拟搬运期间软弹物体测得接触力跌至 200 mN（远低于 800+ mN 目标），触发 50 Hz 搬运补力
+    rctrl.attach_tactile_source(lambda: TactileFeatures(effective_force_mn=200.0, valid=True, connected_left=True, connected_right=True))
+    rctrl._force_ctrl.start_grasp(560.0)
+    rctrl._force_ctrl.strategy = st_soft.strategy
+    rctrl._force_ctrl.state = "HOLDING"
+    rctrl._force_ctrl.g_cmd = 555.0
+    rctrl._m7_last_sent_g = 555.0
+    rctrl._force_ctrl.kp7_cmd = 115.0
+    ok_tr = rctrl._execute_stream_path([[12.0, -55.0, -55.0, 0.0, -45.0, 0.0]], gripper_end=None, speed=25.0)
+    assert ok_tr and len(frames_transit) >= 20
+    g_last = float(frames_transit[-1][6].pos_ref)
+    kp7_last = float(frames_transit[-1][6].kp)
+    assert g_last <= 543.0 and abs(kp7_last - 115.0) < 0.5, f"搬运中未执行 50Hz 迟滞门控补力: g_last={g_last}, kp7={kp7_last}"
+    print(f"  ✓ PASS 搬运全程同帧 50Hz 压触保力: 100Hz MoveL 期间夹爪自动从 555→{g_last:.1f} 补力, Kp7={kp7_last:.0f} (零串口冲突!)")
+
+
 if __name__ == "__main__":
     test_safety_per_joint_mit_and_workspace_fence()
     test_kinematics_verifier_sdk_vs_mujoco()
@@ -687,6 +871,7 @@ if __name__ == "__main__":
     test_bayesian_optimizer_convergence()
     test_opencv51_charuco_and_vision_lesson_plugins()
     test_scurve_soft_start_all_regimes_and_zero_kick()
+    test_tactile_adaptive_gripper_multi_material_and_slip()
     print("\n==================================================")
-    print("ALL V5.2 S-CURVE / SINGLE-WINDOW / PLUGIN / SYSID TESTS PASS!")
+    print("ALL V5.3 TACTILE FORCE / S-CURVE / SYSID TESTS PASS!")
     print("==================================================")

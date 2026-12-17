@@ -25,6 +25,8 @@ ROBOTIC_ROOT = Path(__file__).resolve().parent.parent
 
 APPS_DIR = ROBOTIC_ROOT / "apps"
 STUDIO_DIR = APPS_DIR / "studio"
+PACKAGES_DIR = ROBOTIC_ROOT / "packages"
+ROBOT_CORE_DIR = PACKAGES_DIR / "robot_core"
 
 PROJECTS_DIR = ROBOTIC_ROOT / "projects"
 GRASP_ROOT = PROJECTS_DIR / "grasp"
@@ -60,8 +62,8 @@ ENV_PURPOSE_HINTS = {
 
 
 def ensure_import_paths() -> None:
-    """确保 C:\\Robotic 与 C:\\Robotic\\apps 在 sys.path 中（使 `import studio` 与 `import shared` 随处可用）。"""
-    for p in (str(ROBOTIC_ROOT), str(APPS_DIR)):
+    """确保 C:\\Robotic、C:\\Robotic\\apps 与 C:\\Robotic\\packages\\robot_core 在 sys.path 中。"""
+    for p in (str(ROBOTIC_ROOT), str(APPS_DIR), str(ROBOT_CORE_DIR)):
         if p not in sys.path:
             sys.path.insert(0, p)
 

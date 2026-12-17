@@ -1,0 +1,23 @@
+# 零硬件依赖开发/CI 虚拟整机档案（Windows/Linux 均可直接运行，用于上层业务联调与换机验证）
+
+robot_id: mock_dev_robot
+
+arm:
+  adapter: mock_arm
+  params:
+    dof: 6
+
+gripper:
+  adapter: mock_gripper
+  params: {}
+
+tactile:
+  adapter: mock_tactile
+  params: {}
+
+cameras:
+  wrist:
+    adapter: mock_camera
+    params:
+      width: 640
+      height: 480

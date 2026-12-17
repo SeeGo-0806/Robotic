@@ -323,6 +323,11 @@ def mujoco_sim_worker(
         build_workbench_model,
         load_sim2real_calibration,
     )
+    from studio.tactile.gripper_force_ctrl import (
+        AdaptiveTactileGripperController,
+        TactileGraspProfileManager,
+        extract_features_from_sim_contacts,
+    )
 
     cfg = load_sim2real_calibration()
     tz = float(cfg["workbench"].get("table_z_offset_m", 0.0))
@@ -334,6 +339,7 @@ def mujoco_sim_worker(
     ik_drag_data = mujoco.MjData(model)
     planner = TrajectoryPlanner(model, safety)
     traj_runner = _SyncTrajectoryRunner()
+    force_ctrl = AdaptiveTactileGripperController(TactileGraspProfileManager().profile)
 
     ik_mocap_id = int(model.body("ik_target").mocapid[0])
     ik_geom_id = int(model.geom("ik_target_geom").id)
@@ -567,6 +573,7 @@ def mujoco_sim_worker(
                 elif ctype == "estop":
                     mocap_ik = False
                     traj_runner.clear()
+                    force_ctrl.stop()
                     _hide_traj_preview()
                     _set_ball_color(RGBA_BALL_OK)
                     q_now = np.array([float(data.joint(j).qpos[0]) for j in ARM_JOINTS], dtype=np.float64)
@@ -653,6 +660,20 @@ def mujoco_sim_worker(
                 elif ctype == "switch_mode":
                     ctrl_mode = str(cmd["mode"]).upper()
                     apply_servo_mode_gains(model, enabled=enabled, ctrl_mode=ctrl_mode, mit_kp=mit_kp, mit_kd=mit_kd)
+                elif ctype == "adaptive_grasp_start":
+                    if enabled and not real_mirror:
+                        lf = float(data.joint("left_finger").qpos[0])
+                        rf = float(data.joint("right_finger").qpos[0])
+                        g_now = float(np.clip((1.0 - 0.5 * ((-lf / 0.05) + (rf / 0.05))) * 1000.0, 0.0, 1000.0))
+                        force_ctrl.start_grasp(g_now)
+                elif ctype == "adaptive_grasp_release":
+                    if enabled and not real_mirror:
+                        lf = float(data.joint("left_finger").qpos[0])
+                        rf = float(data.joint("right_finger").qpos[0])
+                        g_now = float(np.clip((1.0 - 0.5 * ((-lf / 0.05) + (rf / 0.05))) * 1000.0, 0.0, 1000.0))
+                        force_ctrl.start_release(g_now, g_open=float(cmd.get("g_open", 950.0)))
+                elif ctype == "adaptive_grasp_stop":
+                    force_ctrl.stop()
                 elif ctype == "set_state":
                     if enabled:
                         if cmd.get("joints_deg") is not None:
@@ -663,8 +684,10 @@ def mujoco_sim_worker(
                             else:
                                 _accept_direct_joint_target(q_rad)
                                 if cmd.get("gripper") is not None:
+                                    force_ctrl.stop()
                                     target_gripper = float(np.clip(cmd["gripper"], 0.0, 1000.0))
                         elif cmd.get("gripper") is not None:
+                            force_ctrl.stop()
                             target_gripper = float(np.clip(cmd["gripper"], 0.0, 1000.0))
                 elif ctype == "set_ik_xyz":
                     if enabled:
@@ -711,9 +734,11 @@ def mujoco_sim_worker(
                         cmd_joints = q_now.copy()
                     else:
                         mocap_ik = False
+                        force_ctrl.stop()
                         _hide_traj_preview()
                         _set_ball_color(RGBA_BALL_OK)
                 elif ctype == "reset_objects":
+                    force_ctrl.stop()
                     _hide_traj_preview()
                     for name, pos in DEFAULT_OBJECTS.items():
                         fj = data.joint(f"{name}_free")
@@ -785,6 +810,16 @@ def mujoco_sim_worker(
                         cur_p = data.site("grasp_center").xpos.copy()
                         data.mocap_pos[ik_mocap_id] = cur_p
                         last_mocap_ball_pos = cur_p.copy()
+
+                # 2.5 V5.3 仿真 1:1 连续自适应压触力控步进 (~62.5 Hz，与真机共用同一状态机)
+                if enabled and force_ctrl.is_active:
+                    lf_c = float(data.joint("left_finger").qpos[0])
+                    rf_c = float(data.joint("right_finger").qpos[0])
+                    g_now_c = float(np.clip((1.0 - 0.5 * ((-lf_c / 0.05) + (rf_c / 0.05))) * 1000.0, 0.0, 1000.0))
+                    lc_fc, rc_fc = _extract_raw_finger_contacts(model, data)
+                    feat_sim = extract_features_from_sim_contacts(lc_fc, rc_fc)
+                    g_fc_cmd, _, _ = force_ctrl.step(substeps * dt, g_now_c, feat_sim, m7_temp_c=32.0)
+                    target_gripper = float(np.clip(g_fc_cmd, 0.0, 1000.0))
 
                 # 3. 500 Hz 物理步进 + 精确重力补偿 + 6轴同步跟踪
                 # 绿球拖拽时给予更轻快跟手的最大跟踪速度，保证指哪跟哪零迟滞
@@ -868,6 +903,7 @@ def mujoco_sim_worker(
                 for aname, apos in anchors.items():
                     scene_points.append((aname, f"标定锚点 {aname[:2]}", [float(apos[0]), float(apos[1]), tz + float(apos[2])]))
 
+                fc_st = force_ctrl.get_status()
                 _put_latest(
                     state_q,
                     {
@@ -886,6 +922,15 @@ def mujoco_sim_worker(
                         "enabled": enabled,
                         "mode": ctrl_mode,
                         "gravity_comp": gravity_comp,
+                        "gripper_force": {
+                            "state": fc_st.state,
+                            "force_mn": fc_st.force_mn,
+                            "target_force_mn": fc_st.target_force_mn,
+                            "kp7_cmd": fc_st.kp7_cmd,
+                            "slip_events": fc_st.slip_events,
+                            "descriptor": fc_st.strategy.descriptor if fc_st.strategy is not None else "",
+                            "message": fc_st.message,
+                        },
                     },
                 )
 

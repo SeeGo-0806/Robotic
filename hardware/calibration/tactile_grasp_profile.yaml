@@ -1,0 +1,47 @@
+calibrated: false
+updated_at: '2026-12-17 12:50:33'
+approach:
+  contact_force_thresh_mn: 220.0
+  approach_rate_u_per_s: 160.0
+  empty_grasp_g_min: 35.0
+probe:
+  probe_max_delta_g: 48.0
+  probe_max_force_mn: 1050.0
+  probe_rate_u_per_s: 125.0
+  probe_relax_hold_s: 0.14
+continuous_mapping:
+  k_soft_ref: 8.0
+  k_rigid_ref: 110.0
+  force_min_mn: 520.0
+  force_max_mn: 3200.0
+  max_squeeze_soft_u: 110.0
+  max_squeeze_rigid_u: 42.0
+  kp7_soft: 110.0
+  kp7_rigid: 220.0
+admittance_and_slip:
+  admittance_alpha: 0.24
+  admittance_k0: 14.0
+  force_deadband_ratio: 0.06
+  max_step_u_per_tick: 4.5
+  slip_cop_thresh_mm: 2.8
+  slip_force_drop_ratio: 0.2
+  slip_boost_step_mn: 180.0
+  slip_max_boost_ratio: 0.45
+safety:
+  hard_force_limit_mn: 6500.0
+  max_temp_c: 65.0
+  max_hold_warn_s: 30.0
+material_samples:
+- material: soft_sponge
+  timestamp: '2026-12-17 12:50:33'
+  k_eff_mn_per_u: 7.34
+  yield_ratio: 2.0
+  relax_ratio: 0.009
+  stress_conc: 0.149
+  target_force_mn: 520.0
+  hold_force_mean_mn: 691.7
+  hold_ripple_pct: 13.44
+  z_droop_mm: 0.42
+  adaptive_kp7: 110.0
+  slip_events: 1
+  lift_verified: false

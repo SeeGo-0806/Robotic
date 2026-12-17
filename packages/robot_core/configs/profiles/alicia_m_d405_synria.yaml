@@ -1,0 +1,32 @@
+# 现役真机整机档案：Alicia-M v1.2 (COM9) + RealSense D405 + Synria 60点双指电子皮肤 (COM8)
+# 换机器/换串口/换 Linux (/dev/ttyACM0) 时只需复制修改本 YAML，上层代码零改动！
+
+robot_id: alicia_m_v1_2_lab
+
+arm:
+  adapter: alicia_m
+  params:
+    port: COM9
+    version: auto
+
+gripper:
+  adapter: alicia_m_gripper
+  params: {}
+
+tactile:
+  adapter: synria_60pt
+  params:
+    left_port: COM8
+    left_slave: 1
+    right_port: COM8
+    right_slave: 2
+    baudrate: 4000000
+    auto_probe: true
+
+cameras:
+  wrist_d405:
+    adapter: realsense_d405
+    params:
+      width: 640
+      height: 480
+      fps: 30
