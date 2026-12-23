@@ -7,6 +7,19 @@ robot_core — 跨机器 / 跨接口 / 跨系统通用机器人底层控制与�
     - Layer 3 (`projects/*`): 抓取采数、模型训练、6D 标定、VLA 部署等上层业务扩展。
 """
 
+from robot_core.action_result import (
+    ACTION_RESULT_SCHEMA_VERSION,
+    DEFAULT_CLOCK_DOMAIN,
+    ActionErrorCode,
+    ActionResult,
+    ActionSettlement,
+    ActionSource,
+    ActionStatus,
+    CompletionLevel,
+    ExecutionStopped,
+    new_action_id,
+    wrap_legacy_bool_action,
+)
 from robot_core.force_control import (
     AdaptiveGraspStrategy,
     AdaptiveTactileGripperController,
@@ -34,6 +47,31 @@ from robot_core.motion import (
     user_speed_to_rad_s,
 )
 from robot_core.platform import PROFILES_DIR, RobotPlatform
+from robot_core.shutdown_policy import (
+    SHUTDOWN_REPORT_SCHEMA_VERSION,
+    ExitMotionDecision,
+    ExitReason,
+    HoldingStatus,
+    ResourceCleanupRecord,
+    ShutdownReport,
+    TeardownStatus,
+    assess_holding_status,
+    evaluate_exit_policy,
+    run_cleanup_steps,
+)
+from robot_core.requirements import (
+    CameraRequirement,
+    DeviceCheckResult,
+    DeviceStatus,
+    FailureReason,
+    PlatformReadinessResult,
+    TactileRequirement,
+    TaskDeviceRequirements,
+    camera_device_key,
+    validate_camera_frame,
+    validate_tactile_frame,
+    wait_for_valid_frame,
+)
 from robot_core.types import (
     ArmState,
     CameraFrame,
@@ -42,10 +80,48 @@ from robot_core.types import (
     RobotSnapshot,
     TactileFrame,
 )
+from robot_core.workspace_transition import (
+    FeedbackSample,
+    WorkspaceBounds,
+    WorkspaceSwitchResult,
+    validate_post_switch_feedback,
+)
 
 __all__ = [
     "RobotPlatform",
     "PROFILES_DIR",
+    "SHUTDOWN_REPORT_SCHEMA_VERSION",
+    "ExitReason",
+    "HoldingStatus",
+    "TeardownStatus",
+    "ExitMotionDecision",
+    "ResourceCleanupRecord",
+    "ShutdownReport",
+    "assess_holding_status",
+    "evaluate_exit_policy",
+    "run_cleanup_steps",
+    "ACTION_RESULT_SCHEMA_VERSION",
+    "DEFAULT_CLOCK_DOMAIN",
+    "new_action_id",
+    "ActionStatus",
+    "CompletionLevel",
+    "ActionErrorCode",
+    "ActionSource",
+    "ExecutionStopped",
+    "ActionResult",
+    "ActionSettlement",
+    "wrap_legacy_bool_action",
+    "camera_device_key",
+    "DeviceStatus",
+    "FailureReason",
+    "CameraRequirement",
+    "TactileRequirement",
+    "TaskDeviceRequirements",
+    "DeviceCheckResult",
+    "PlatformReadinessResult",
+    "validate_camera_frame",
+    "validate_tactile_frame",
+    "wait_for_valid_frame",
     "AdapterRegistry",
     "ArmAdapter",
     "GripperAdapter",
@@ -72,4 +148,8 @@ __all__ = [
     "extract_features_from_real_60pt",
     "extract_features_from_sim_contacts",
     "AdaptiveTactileGripperController",
+    "WorkspaceBounds",
+    "FeedbackSample",
+    "WorkspaceSwitchResult",
+    "validate_post_switch_feedback",
 ]

@@ -10,14 +10,34 @@ robot_core.types — 跨机器 / 跨传感器 / 跨系统统一实时状态数�
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
 
+@dataclass(kw_only=True)
+class _SampleTiming:
+    """Optional evidence, independent of the legacy driver timestamp (seconds)."""
+
+    clock_domain: str = "unknown"
+    sample_time_s: Optional[float] = None
+    received_at_s: Optional[float] = None
+    received_clock_domain: str = "unknown"
+
+    def at_snapshot_read(self):
+        # Copy rather than stamping an adapter's cached frame in place.
+        if self.received_at_s is not None:
+            return self
+        return replace(self, received_at_s=time.perf_counter(), received_clock_domain="host.perf_counter")
+
+    def timing_dict(self) -> Dict[str, Any]:
+        return dict(clock_domain=self.clock_domain, sample_time_s=self.sample_time_s,
+                    received_at_s=self.received_at_s, received_clock_domain=self.received_clock_domain)
+
+
 @dataclass
-class ArmState:
+class ArmState(_SampleTiming):
     """统一机械臂实时状态（支持任意 N 自由度机械臂，默认 6-DOF）。"""
 
     connected: bool = False
@@ -40,7 +60,7 @@ class ArmState:
 
 
 @dataclass
-class GripperState:
+class GripperState(_SampleTiming):
     """统一夹爪实时状态（统一归一化为 [0=全闭, 1000=全开]，附带可选毫米开口与温度）。"""
 
     connected: bool = False
@@ -82,7 +102,7 @@ class CameraIntrinsicsData:
 
 
 @dataclass
-class CameraFrame:
+class CameraFrame(_SampleTiming):
     """统一单路 RGB-D 视觉帧。"""
 
     name: str = "wrist"
@@ -93,10 +113,11 @@ class CameraFrame:
     fps: float = 0.0
     timestamp: float = 0.0
     status_msg: str = "相机未连接"
+    serial_number: str = ""
 
 
 @dataclass
-class TactileFrame:
+class TactileFrame(_SampleTiming):
     """统一压触电子皮肤帧（兼容任意点数数组，默认双指各 60 点 mN）。"""
 
     connected_left: bool = False
@@ -125,12 +146,15 @@ class RobotSnapshot:
     tactile: TactileFrame = field(default_factory=TactileFrame)
     cameras: Dict[str, CameraFrame] = field(default_factory=dict)
     timestamp: float = field(default_factory=time.perf_counter)
+    clock_domain: str = "host.perf_counter"
 
     def to_state_dict(self, include_images: bool = False) -> Dict[str, Any]:
         """输出与硬件品牌解耦的标准实时状态字典（供采数、6D 标定、VLA、上位机统一消费）。"""
         cams_out: Dict[str, Dict[str, Any]] = {}
         for cname, cf in self.cameras.items():
             entry: Dict[str, Any] = {
+                **cf.timing_dict(),
+                "serial_number": cf.serial_number,
                 "connected": bool(cf.connected),
                 "fps": float(cf.fps),
                 "timestamp": float(cf.timestamp),
@@ -145,7 +169,10 @@ class RobotSnapshot:
         return {
             "robot_id": self.robot_id,
             "timestamp": float(self.timestamp),
+            "clock_domain": self.clock_domain,
             "arm": {
+                **self.arm.timing_dict(),
+                "timestamp": float(self.arm.timestamp),
                 "connected": bool(self.arm.connected),
                 "enabled": bool(self.arm.enabled),
                 "control_mode": self.arm.control_mode,
@@ -163,6 +190,8 @@ class RobotSnapshot:
                 "poll_hz": float(self.arm.poll_hz),
             },
             "gripper": {
+                **self.gripper.timing_dict(),
+                "timestamp": float(self.gripper.timestamp),
                 "connected": bool(self.gripper.connected),
                 "position": float(self.gripper.position),
                 "opening_mm": self.gripper.opening_mm,
@@ -176,6 +205,8 @@ class RobotSnapshot:
                 "force_ctrl_msg": self.gripper.force_ctrl_msg,
             },
             "tactile": {
+                **self.tactile.timing_dict(),
+                "timestamp": float(self.tactile.timestamp),
                 "connected": bool(self.tactile.connected),
                 "connected_left": bool(self.tactile.connected_left),
                 "connected_right": bool(self.tactile.connected_right),

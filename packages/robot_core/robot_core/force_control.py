@@ -31,7 +31,13 @@ import numpy as np
 import yaml
 
 
-DEFAULT_TACTILE_PROFILE_YAML = Path(r"C:\Robotic\hardware\calibration\tactile_grasp_profile.yaml")
+_PACKAGE = Path(__file__).resolve().parent
+_ROOT = _PACKAGE.parent.parent.parent
+DEFAULT_TACTILE_PROFILE_YAML = (
+    _ROOT / "hardware" / "calibration" / "tactile_grasp_profile.yaml"
+    if _PACKAGE == _ROOT / "packages" / "robot_core" / "robot_core" and (_ROOT / "hardware").is_dir()
+    else None
+)
 TACTILE_PROFILE_YAML = DEFAULT_TACTILE_PROFILE_YAML
 
 
@@ -95,48 +101,52 @@ class GripperForceStatus:
 
 @dataclass
 class TactileGraspProfile:
-    """最小充分力自适应压触标定参数表（持久化至 hardware/calibration/tactile_grasp_profile.yaml）。"""
+    """最小充分力 + 指尖早停压触标定参数表（由 27 组真机多材质实测标定，持久化至 tactile_grasp_profile.yaml）。"""
 
     calibrated: bool = False
     updated_at: str = ""
 
-    # 1. 轻触探知参数
-    contact_force_thresh_mn: float = 200.0      # 判定首次接触的门槛 (mN)
-    approach_rate_u_per_s: float = 165.0        # 轻触闭合速度 (units/s)
+    # 1. 轻触探知参数（真机 COM8 底噪 0.0 mN，门槛下调至 55 mN / 单点 28 mN 避免漏检纸杯与软纸）
+    contact_force_thresh_mn: float = 55.0       # 判定首次接触的总力门槛 (mN)
+    contact_peak_thresh_mn: float = 28.0        # 判定首次接触的单点峰值门槛 (mN，专治尖端单点轻触)
+    approach_rate_u_per_s: float = 155.0        # 轻触闭合速度 (units/s)
     empty_grasp_g_min: float = 35.0             # 低于此开合度仍无力则判空抓
 
-    # 2. 微压辨识参数（双上限保护：微力或微行程先到即止，绝不捏爆脆物）
-    probe_max_delta_g: float = 48.0             # 微压最大试探行程 (units)
-    probe_max_force_mn: float = 850.0           # 微压试探力封顶 (mN，轻柔不伤硬脆物与纸杯)
-    probe_rate_u_per_s: float = 125.0           # 微压缓慢推进速度 (units/s)
+    # 2. 微压辨识与「已夹住即早停」三重硬停压门槛（绝不允许夹住后继续狂加 mN！）
+    probe_max_delta_g: float = 28.0             # 微压最大试探行程 (units, ≈1.4 mm/指，防捏扁薄壁)
+    probe_max_force_mn: float = 360.0           # 微压试探力封顶 (mN，远低于笔/石/杯过压红线)
+    probe_rate_u_per_s: float = 105.0           # 微压缓慢推进速度 (units/s)
     probe_relax_hold_s: float = 0.14            # 微压末尾静置测松弛时间 (s)
+    peak_stop_mn: float = 105.0                 # 指尖单点饱和早停门槛 (mN，真机笔/石/手机稳抓均在 108~124 mN)
+    stall_lag_stop_u: float = 13.5              # 电机阻力滞后早停门槛 g_actual - g_cmd (u，过压前必跨 13.5 u)
+    stall_torque_stop_nm: float = 0.35          # M7 电机阻力矩早停门槛 |tau7| (N·m，过压前必跨 0.35 N·m)
 
-    # 3. 最小充分力初值与安全天花板参数（接触面积×温和面压 + 刚度管导纳与天花板）
-    k_soft_ref: float = 7.5                     # 极软弹性参考刚度 (mN/u, 已由真机海绵实测 7.34 对齐)
+    # 3. 最小充分力初值与安全天花板参数（对齐 27 组真机 GRASPED 区间）
+    k_soft_ref: float = 7.5                     # 极软弹性参考刚度 (mN/u, 真机海绵实测 7.34)
     k_rigid_ref: float = 110.0                  # 高刚性参考刚度 (mN/u)
-    base_contact_floor_mn: float = 280.0        # 最小稳定接触底力 (mN)
-    target_force_per_taxel_mn: float = 24.0     # 单有效测点温和目标面压 (mN/taxel)
-    init_force_min_mn: float = 380.0            # 初始恒力安全下限 (mN)
-    init_force_max_mn: float = 1150.0           # 初始恒力温和上限 (mN，不滑绝不瞎给大力！)
-    ceiling_soft_mn: float = 1400.0             # 软物/薄壁滑移补力最高天花板 (mN)
-    ceiling_rigid_mn: float = 3800.0            # 刚性非屈服物体（重硬物）滑移按需补力天花板 (mN)
-    max_squeeze_soft_u: float = 110.0           # 软弹性体允许最大包络压缩行程 (units)
-    max_squeeze_rigid_u: float = 36.0           # 硬物最大行程保护余量 (units)
+    base_contact_floor_mn: float = 90.0         # 最小稳定接触底力 (mN)
+    target_force_per_taxel_mn: float = 16.0     # 单有效测点温和目标面压 (mN/taxel)
+    init_force_min_mn: float = 140.0            # 初始恒力安全下限 (mN，匹配纸杯/纸巾 110~176 mN)
+    init_force_max_mn: float = 950.0            # 初始恒力温和上限 (mN，大面积重物初力温和，滑移再补)
+    ceiling_soft_mn: float = 750.0              # 软物/薄壁滑移补力最高天花板 (mN，低于海绵/纸杯过压线)
+    ceiling_rigid_mn: float = 2600.0            # 刚性非屈服物体（重硬物如手机）滑移按需补力天花板 (mN)
+    max_squeeze_soft_u: float = 75.0            # 软弹性体允许最大包络压缩行程 (units)
+    max_squeeze_rigid_u: float = 24.0           # 硬物最大行程保护余量 (units)
     kp7_soft: float = 110.0                     # 软/易形变物体 M7 柔顺刚度
     kp7_rigid: float = 220.0                    # 刚性物体 M7 稳固刚度
 
     # 4. 50 Hz 导纳闭环与滑移按需补力参数
     admittance_alpha: float = 0.24              # 归一化环路增益 (临界阻尼无振荡)
     admittance_k0: float = 14.0                 # 防除零正则刚度基底 (mN/u)
-    force_deadband_ratio: float = 0.08          # 恒力死区比例 (±8%，适配真机 M7 12u 量化防来回微跳)
-    force_deadband_min_mn: float = 80.0         # 恒力死区下限 (mN)
-    max_step_u_per_tick: float = 4.5            # 单帧 20ms 最大夹爪调节步长
+    force_deadband_ratio: float = 0.10          # 恒力死区比例 (±10%，适配真机 M7 12u 量化零微跳)
+    force_deadband_min_mn: float = 45.0         # 恒力死区下限 (mN)
+    max_step_u_per_tick: float = 4.0            # 单帧 20ms 最大夹爪调节步长
     slip_cop_thresh_mm: float = 2.5             # CoP 漂移滑移判定阈值 (mm)
     slip_force_drop_ratio: float = 0.18         # 接触力突降比例判定阈值
-    slip_boost_step_mn: float = 220.0           # 单次滑移按需补力增量 (mN)
+    slip_boost_step_mn: float = 180.0           # 单次滑移按需补力增量 (mN)
 
     # 5. 安全护栏（物理热保护与过载保护）
-    hard_force_limit_mn: float = 6500.0         # 绝对防过载硬力红线 (mN)
+    hard_force_limit_mn: float = 5500.0         # 绝对防过载硬力红线 (mN)
     max_temp_c: float = 65.0                    # 夹爪电机线圈最高允许温度 (°C)
     max_hold_warn_s: float = 30.0               # 连续大力夹持热告警时长 (s)
 
@@ -145,11 +155,12 @@ class TactileGraspProfile:
 
     def to_yaml_dict(self) -> Dict[str, Any]:
         return {
-            "policy": "minimum_sufficient_force_v2",
+            "policy": "fingertip_grasp_stop_v3",
             "calibrated": bool(self.calibrated),
             "updated_at": str(self.updated_at),
             "approach": {
                 "contact_force_thresh_mn": round(float(self.contact_force_thresh_mn), 1),
+                "contact_peak_thresh_mn": round(float(self.contact_peak_thresh_mn), 1),
                 "approach_rate_u_per_s": round(float(self.approach_rate_u_per_s), 1),
                 "empty_grasp_g_min": round(float(self.empty_grasp_g_min), 1),
             },
@@ -158,6 +169,9 @@ class TactileGraspProfile:
                 "probe_max_force_mn": round(float(self.probe_max_force_mn), 1),
                 "probe_rate_u_per_s": round(float(self.probe_rate_u_per_s), 1),
                 "probe_relax_hold_s": round(float(self.probe_relax_hold_s), 3),
+                "peak_stop_mn": round(float(self.peak_stop_mn), 1),
+                "stall_lag_stop_u": round(float(self.stall_lag_stop_u), 1),
+                "stall_torque_stop_nm": round(float(self.stall_torque_stop_nm), 3),
             },
             "minimum_sufficient_mapping": {
                 "k_soft_ref": round(float(self.k_soft_ref), 2),
@@ -203,34 +217,38 @@ class TactileGraspProfile:
         return cls(
             calibrated=bool(d.get("calibrated", False)),
             updated_at=str(d.get("updated_at", "")),
-            contact_force_thresh_mn=float(ap.get("contact_force_thresh_mn", 200.0)),
-            approach_rate_u_per_s=float(ap.get("approach_rate_u_per_s", 165.0)),
+            contact_force_thresh_mn=float(ap.get("contact_force_thresh_mn", 55.0)),
+            contact_peak_thresh_mn=float(ap.get("contact_peak_thresh_mn", 28.0)),
+            approach_rate_u_per_s=float(ap.get("approach_rate_u_per_s", 155.0)),
             empty_grasp_g_min=float(ap.get("empty_grasp_g_min", 35.0)),
-            probe_max_delta_g=float(pr.get("probe_max_delta_g", 48.0)),
-            probe_max_force_mn=float(pr.get("probe_max_force_mn", 850.0)),
-            probe_rate_u_per_s=float(pr.get("probe_rate_u_per_s", 125.0)),
+            probe_max_delta_g=float(pr.get("probe_max_delta_g", 28.0)),
+            probe_max_force_mn=float(pr.get("probe_max_force_mn", 360.0)),
+            probe_rate_u_per_s=float(pr.get("probe_rate_u_per_s", 105.0)),
             probe_relax_hold_s=float(pr.get("probe_relax_hold_s", 0.14)),
+            peak_stop_mn=float(pr.get("peak_stop_mn", 105.0)),
+            stall_lag_stop_u=float(pr.get("stall_lag_stop_u", 13.5)),
+            stall_torque_stop_nm=float(pr.get("stall_torque_stop_nm", 0.35)),
             k_soft_ref=float(cm.get("k_soft_ref", 7.5)),
             k_rigid_ref=float(cm.get("k_rigid_ref", 110.0)),
-            base_contact_floor_mn=float(cm.get("base_contact_floor_mn", 280.0)),
-            target_force_per_taxel_mn=float(cm.get("target_force_per_taxel_mn", 24.0)),
-            init_force_min_mn=float(cm.get("init_force_min_mn", 380.0)),
-            init_force_max_mn=float(cm.get("init_force_max_mn", 1150.0)),
-            ceiling_soft_mn=float(cm.get("ceiling_soft_mn", 1400.0)),
-            ceiling_rigid_mn=float(cm.get("ceiling_rigid_mn", 3800.0)),
-            max_squeeze_soft_u=float(cm.get("max_squeeze_soft_u", 110.0)),
-            max_squeeze_rigid_u=float(cm.get("max_squeeze_rigid_u", 36.0)),
+            base_contact_floor_mn=float(cm.get("base_contact_floor_mn", 90.0)),
+            target_force_per_taxel_mn=float(cm.get("target_force_per_taxel_mn", 16.0)),
+            init_force_min_mn=float(cm.get("init_force_min_mn", 140.0)),
+            init_force_max_mn=float(cm.get("init_force_max_mn", 950.0)),
+            ceiling_soft_mn=float(cm.get("ceiling_soft_mn", 750.0)),
+            ceiling_rigid_mn=float(cm.get("ceiling_rigid_mn", 2600.0)),
+            max_squeeze_soft_u=float(cm.get("max_squeeze_soft_u", 75.0)),
+            max_squeeze_rigid_u=float(cm.get("max_squeeze_rigid_u", 24.0)),
             kp7_soft=float(cm.get("kp7_soft", 110.0)),
             kp7_rigid=float(cm.get("kp7_rigid", 220.0)),
             admittance_alpha=float(ad.get("admittance_alpha", 0.24)),
             admittance_k0=float(ad.get("admittance_k0", 14.0)),
-            force_deadband_ratio=float(ad.get("force_deadband_ratio", 0.08)),
-            force_deadband_min_mn=float(ad.get("force_deadband_min_mn", 80.0)),
-            max_step_u_per_tick=float(ad.get("max_step_u_per_tick", 4.5)),
+            force_deadband_ratio=float(ad.get("force_deadband_ratio", 0.10)),
+            force_deadband_min_mn=float(ad.get("force_deadband_min_mn", 45.0)),
+            max_step_u_per_tick=float(ad.get("max_step_u_per_tick", 4.0)),
             slip_cop_thresh_mm=float(ad.get("slip_cop_thresh_mm", 2.5)),
             slip_force_drop_ratio=float(ad.get("slip_force_drop_ratio", 0.18)),
-            slip_boost_step_mn=float(ad.get("slip_boost_step_mn", 220.0)),
-            hard_force_limit_mn=float(sf.get("hard_force_limit_mn", 6500.0)),
+            slip_boost_step_mn=float(ad.get("slip_boost_step_mn", 180.0)),
+            hard_force_limit_mn=float(sf.get("hard_force_limit_mn", 5500.0)),
             max_temp_c=float(sf.get("max_temp_c", 65.0)),
             max_hold_warn_s=float(sf.get("max_hold_warn_s", 30.0)),
             material_samples=list(d.get("material_samples", []) or []),
@@ -240,12 +258,12 @@ class TactileGraspProfile:
 class TactileGraspProfileManager:
     """持久化管理 `hardware/calibration/tactile_grasp_profile.yaml`。"""
 
-    def __init__(self, yaml_path: Path = DEFAULT_TACTILE_PROFILE_YAML) -> None:
-        self.yaml_path = Path(yaml_path)
+    def __init__(self, yaml_path: Optional[Path] = DEFAULT_TACTILE_PROFILE_YAML) -> None:
+        self.yaml_path = Path(yaml_path) if yaml_path is not None else None
         self.profile = self.load()
 
     def load(self) -> TactileGraspProfile:
-        if self.yaml_path.exists():
+        if self.yaml_path is not None and self.yaml_path.exists():
             try:
                 raw = yaml.safe_load(self.yaml_path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
@@ -255,6 +273,8 @@ class TactileGraspProfileManager:
         return TactileGraspProfile()
 
     def save(self, profile: Optional[TactileGraspProfile] = None) -> Path:
+        if self.yaml_path is None:
+            raise ValueError("独立安装保存触觉标定时必须显式提供 yaml_path")
         if profile is not None:
             self.profile = profile
         self.profile.updated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -519,12 +539,15 @@ class AdaptiveTactileGripperController:
         self._probe_in_relax: bool = False
 
         self._f_ema: float = 0.0
+        self._hold_f_ref: float = 0.0
         self._hold_t: float = 0.0
         self._cop_ref_l: Optional[Tuple[float, float]] = None
         self._cop_ref_r: Optional[Tuple[float, float]] = None
         self._slip_boost_mn: float = 0.0
         self._slip_events: int = 0
         self._slip_cooldown_s: float = 0.0
+        self._last_tactile_ts: Optional[float] = None
+        self._last_overload_ts: Optional[float] = None
         self._g_release_target: float = 950.0
         self._last_status = GripperForceStatus()
 
@@ -546,12 +569,15 @@ class AdaptiveTactileGripperController:
         self._probe_relax_elapsed = 0.0
         self._probe_in_relax = False
         self._f_ema = 0.0
+        self._hold_f_ref = 0.0
         self._hold_t = 0.0
         self._cop_ref_l = None
         self._cop_ref_r = None
         self._slip_boost_mn = 0.0
         self._slip_events = 0
         self._slip_cooldown_s = 0.0
+        self._last_tactile_ts = None
+        self._last_overload_ts = None
         self._last_status = GripperForceStatus(
             state=self.state,
             g_cmd=self.g_cmd,
@@ -567,6 +593,8 @@ class AdaptiveTactileGripperController:
         self.g_cmd = float(np.clip(g_current, 0.0, 1000.0))
         self._g_release_target = float(np.clip(g_open, 0.0, 1000.0))
         self.kp7_cmd = 160.0
+        self._last_tactile_ts = None
+        self._last_overload_ts = None
         self._last_status = GripperForceStatus(
             state=self.state,
             g_cmd=self.g_cmd,
@@ -578,6 +606,8 @@ class AdaptiveTactileGripperController:
 
     def stop(self) -> None:
         self.state = "IDLE"
+        self._last_tactile_ts = None
+        self._last_overload_ts = None
         self._last_status = GripperForceStatus(
             state="IDLE",
             g_cmd=self.g_cmd,
@@ -596,23 +626,46 @@ class AdaptiveTactileGripperController:
         g_actual: float,
         features: TactileFeatures,
         m7_temp_c: float = 0.0,
+        m7_torque_nm: float = 0.0,
+        g_sent: Optional[float] = None,
     ) -> Tuple[float, float, GripperForceStatus]:
         dt = float(np.clip(dt, 0.002, 0.10))
         p = self.profile
         f_now = float(features.effective_force_mn)
-        self._f_ema = f_now if self._f_ema <= 1e-3 else (0.55 * self._f_ema + 0.45 * f_now)
+        pk_now = float(features.peak_taxel_mn)
+        g_ref_for_lag = float(g_sent) if g_sent is not None else float(self.g_cmd)
+        motor_lag = float(g_actual) - g_ref_for_lag
+        bilateral_ok = (
+            (features.left_force_mn >= 25.0 and features.right_force_mn >= 25.0)
+            if (features.connected_left and features.connected_right)
+            else (f_now >= p.contact_force_thresh_mn)
+        )
+        # 三重「已物理夹稳」早停判据（27 组真机实测标定，绝不允许夹住后继续加 mN！）
+        peak_saturated = bilateral_ok and (pk_now >= p.peak_stop_mn)
+        mech_stalled = (f_now >= p.contact_force_thresh_mn) and (
+            (motor_lag >= p.stall_lag_stop_u) or (abs(float(m7_torque_nm)) >= p.stall_torque_stop_nm)
+        )
 
-        # 全局硬安全护栏
+        ts = float(features.timestamp)
+        has_pos_ts = math.isfinite(ts) and ts > 0.0
+
+        # 全局硬安全护栏（电机过温独立于压触帧时间戳，重复帧下仍须立即泄压停机）
         if m7_temp_c > p.max_temp_c and self.state in ("APPROACHING", "PROBING", "HOLDING"):
             self.g_cmd = min(1000.0, float(g_actual) + 40.0)
             self.state = "SAFETY_STOP"
             return self._emit(g_actual, f_now, f"⚠ 夹爪过温保护 ({m7_temp_c:.1f}°C > {p.max_temp_c:.0f}°C)，已自动泄压")
 
+        # 压触超载硬护栏：单独追踪已处理的超载正时间戳 _last_overload_ts，
+        # 同一正时间戳先低力后首次超载仍响应一次（不更新滤波），同一/倒退正时间戳绝不反复累计泄压
         if f_now > p.hard_force_limit_mn and self.state in ("APPROACHING", "PROBING", "HOLDING"):
-            self.g_cmd = min(1000.0, self.g_cmd + 15.0)
-            if self.state != "HOLDING":
-                self.state = "SAFETY_STOP"
-                return self._emit(g_actual, f_now, f"⚠ 压触超载保护 ({f_now:.0f} mN > {p.hard_force_limit_mn:.0f} mN)，已立即回退")
+            overload_is_stale = has_pos_ts and (self._last_overload_ts is not None) and (ts <= self._last_overload_ts)
+            if not overload_is_stale:
+                if has_pos_ts:
+                    self._last_overload_ts = ts
+                self.g_cmd = min(1000.0, self.g_cmd + 15.0)
+                if self.state != "HOLDING":
+                    self.state = "SAFETY_STOP"
+                    return self._emit(g_actual, f_now, f"⚠ 压触超载保护 ({f_now:.0f} mN > {p.hard_force_limit_mn:.0f} mN)，已立即回退")
 
         if self.state in ("IDLE", "EMPTY", "SAFETY_STOP"):
             return self._emit(g_actual, f_now, self._last_status.message)
@@ -625,14 +678,29 @@ class AdaptiveTactileGripperController:
             self.g_cmd = self._g_release_target
             self.state = "IDLE"
             self.strategy = None
+            self._last_tactile_ts = None
+            self._last_overload_ts = None
             return self._emit(g_actual, f_now, "已平稳松开，压触力控待机")
 
         if not features.valid:
             self.state = "SAFETY_STOP"
             return self._emit(g_actual, f_now, "⚠ 未检测到有效压触数据，已安全暂停夹持以防压坏物体")
 
+        # 样本新鲜度门控：相同或倒退的正时间戳不得反复推进抓取、滤波、计数或探测（保留 timestamp<=0 合成输入兼容）
+        if has_pos_ts:
+            if self._last_tactile_ts is not None and ts <= self._last_tactile_ts:
+                f_disp = self._f_ema if (self.state == "HOLDING" and self._f_ema > 1e-3) else f_now
+                stale_msg = self._last_status.message
+                if "[重复帧保持]" not in stale_msg:
+                    stale_msg = f"{stale_msg} [重复帧保持]" if stale_msg else "[重复帧保持]"
+                return self._emit(g_actual, f_disp, stale_msg)
+            self._last_tactile_ts = ts
+
+        self._f_ema = f_now if self._f_ema <= 1e-3 else (0.55 * self._f_ema + 0.45 * f_now)
+
         if self.state == "APPROACHING":
-            if f_now >= p.contact_force_thresh_mn:
+            touched = (f_now >= p.contact_force_thresh_mn) or (pk_now >= p.contact_peak_thresh_mn)
+            if touched:
                 self._g_contact = float(g_actual)
                 self.g_cmd = float(g_actual)
                 self._probe_dg = [0.0]
@@ -643,7 +711,7 @@ class AdaptiveTactileGripperController:
                 self._probe_relax_elapsed = 0.0
                 self._probe_in_relax = False
                 self.state = "PROBING"
-                return self._emit(g_actual, f_now, f"检测到轻触 (g={self._g_contact:.0f}, F={f_now:.0f}mN)，开始 0.35s 接触特征辨识...")
+                return self._emit(g_actual, f_now, f"检测到指尖轻触 (g={self._g_contact:.0f}, F={f_now:.0f}mN, 峰={pk_now:.0f}mN)，开始柔顺辨识...")
 
             self.g_cmd = max(0.0, self.g_cmd - p.approach_rate_u_per_s * dt)
             if g_actual <= p.empty_grasp_g_min and self.g_cmd <= p.empty_grasp_g_min:
@@ -660,16 +728,23 @@ class AdaptiveTactileGripperController:
                 self._probe_conc_max = max(self._probe_conc_max, features.stress_conc)
                 self._probe_active_max = max(self._probe_active_max, int(features.active_taxels))
 
-                buckled_early = len(self._probe_f) >= 6 and (self._probe_peak_f > 420.0) and (f_now < self._probe_peak_f * 0.88)
-                reached_cap = (dg_now >= p.probe_max_delta_g) or (f_now >= p.probe_max_force_mn) or buckled_early
+                buckled_early = len(self._probe_f) >= 6 and (self._probe_peak_f > 150.0) and (f_now < self._probe_peak_f * 0.88)
+                reached_cap = (
+                    (dg_now >= p.probe_max_delta_g)
+                    or (f_now >= p.probe_max_force_mn)
+                    or peak_saturated
+                    or mech_stalled
+                    or buckled_early
+                )
 
                 if reached_cap:
+                    # 立刻锁在当前实际开合度，绝不继续内压！
                     self.g_cmd = float(g_actual)
                     self._probe_in_relax = True
                     self._probe_relax_elapsed = 0.0
                 else:
                     self.g_cmd = max(0.0, self.g_cmd - p.probe_rate_u_per_s * dt)
-                return self._emit(g_actual, f_now, f"微压辨识中 (Δg={dg_now:.1f}, F={f_now:.0f}mN, 点数={features.active_taxels})...")
+                return self._emit(g_actual, f_now, f"微压辨识中 (Δg={dg_now:.1f}, F={f_now:.0f}mN, 峰={pk_now:.0f}mN, 点数={features.active_taxels})...")
             else:
                 self._probe_relax_elapsed += dt
                 if self._probe_relax_elapsed < p.probe_relax_hold_s:
@@ -685,9 +760,13 @@ class AdaptiveTactileGripperController:
                     profile=p,
                     active_taxels=max(self._probe_active_max, int(features.active_taxels)),
                 )
+                # 若微压期已触发指尖峰值饱和或机械阻力锁停，则当前实测力本身即已稳抓——直接将初力封顶在当前实测力，绝不继续加 mN！
+                if (peak_saturated or mech_stalled) and f_now >= p.contact_force_thresh_mn:
+                    strat.target_force_mn = round(min(strat.target_force_mn, max(p.init_force_min_mn, f_now)), 1)
                 self.strategy = strat
                 self.kp7_cmd = strat.adaptive_kp7
                 self._hold_t = 0.0
+                self._hold_f_ref = self._f_ema if self._f_ema > 1e-3 else f_now
                 self._cop_ref_l = features.cop_left_mm
                 self._cop_ref_r = features.cop_right_mm
                 self._slip_boost_mn = 0.0
@@ -696,13 +775,16 @@ class AdaptiveTactileGripperController:
                 return self._emit(
                     g_actual,
                     f_now,
-                    f"✓ 最小充分力锁定 [{strat.descriptor}] → 初力={strat.target_force_mn:.0f}mN (防滑上限 {strat.max_safe_force_mn:.0f}mN), 限压Δg≤{strat.max_squeeze_units:.0f}",
+                    f"✓ 指尖稳抓锁定 [{strat.descriptor}] → 初力={strat.target_force_mn:.0f}mN (防滑上限 {strat.max_safe_force_mn:.0f}mN)",
                 )
 
         if self.state == "HOLDING" and self.strategy is not None:
             strat = self.strategy
             self._hold_t += dt
             self._slip_cooldown_s = max(0.0, self._slip_cooldown_s - dt)
+
+            if self._hold_f_ref <= 1e-3:
+                self._hold_f_ref = self._f_ema
 
             cop_drift_mm = 0.0
             if self._cop_ref_l is not None and features.cop_left_mm is not None:
@@ -716,30 +798,60 @@ class AdaptiveTactileGripperController:
                     math.hypot(features.cop_right_mm[0] - self._cop_ref_r[0], features.cop_right_mm[1] - self._cop_ref_r[1]),
                 )
 
+            # 硬防过压锁停最高优先级：任何滑移判定绝不得覆盖单点饱和或机械堵转，且锁停期间绝不积攒防滑补力！
+            hard_lock = peak_saturated or mech_stalled
             cur_target = min(strat.max_safe_force_mn, strat.target_force_mn + self._slip_boost_mn)
-            if self._hold_t > 0.35 and self._slip_cooldown_s <= 0.0:
-                force_drop = (cur_target - self._f_ema) / max(100.0, cur_target)
-                slip_detected = (cop_drift_mm >= p.slip_cop_thresh_mm) or (force_drop >= p.slip_force_drop_ratio and f_now > 100.0)
-                if slip_detected and (cur_target < strat.max_safe_force_mn - 20.0):
-                    self._slip_boost_mn = min(
-                        strat.max_safe_force_mn - strat.target_force_mn,
-                        self._slip_boost_mn + p.slip_boost_step_mn,
-                    )
-                    self._slip_events += 1
-                    self._slip_cooldown_s = 0.25
+
+            if hard_lock:
+                # 锁停期间同步重置滤波状态与历史力/CoP 基线，消除 1~2 帧短锁解除后的 EMA 残差误判
+                self._f_ema = f_now
+                self._hold_f_ref = f_now
+                if features.cop_left_mm is not None:
                     self._cop_ref_l = features.cop_left_mm
+                if features.cop_right_mm is not None:
                     self._cop_ref_r = features.cop_right_mm
-                    cur_target = min(strat.max_safe_force_mn, strat.target_force_mn + self._slip_boost_mn)
+            else:
+                if self._hold_t > 0.35 and self._slip_cooldown_s <= 0.0:
+                    # 仅依据历史实测保持力基线 _hold_f_ref 计算真实力降，绝不把目标差 (cur_target - _f_ema) 当作力降！
+                    hist_force_drop = (self._hold_f_ref - self._f_ema) / max(100.0, self._hold_f_ref)
+                    slip_detected = (cop_drift_mm >= p.slip_cop_thresh_mm) or (
+                        hist_force_drop >= p.slip_force_drop_ratio and f_now > p.contact_force_thresh_mn
+                    )
+                    if slip_detected and (cur_target < strat.max_safe_force_mn - 20.0):
+                        self._slip_boost_mn = min(
+                            strat.max_safe_force_mn - strat.target_force_mn,
+                            self._slip_boost_mn + p.slip_boost_step_mn,
+                        )
+                        self._slip_events += 1
+                        self._slip_cooldown_s = 0.25
+                        self._hold_f_ref = self._f_ema
+                        self._cop_ref_l = features.cop_left_mm
+                        self._cop_ref_r = features.cop_right_mm
+                        cur_target = min(strat.max_safe_force_mn, strat.target_force_mn + self._slip_boost_mn)
+                # 正常保持期平滑更新历史力基线（上升跟踪稍快、下降保持惯性以保留突降辨识度）
+                if self._f_ema >= self._hold_f_ref:
+                    self._hold_f_ref = 0.85 * self._hold_f_ref + 0.15 * self._f_ema
+                else:
+                    self._hold_f_ref = 0.96 * self._hold_f_ref + 0.04 * self._f_ema
 
             err_f = cur_target - self._f_ema
             deadband = max(p.force_deadband_min_mn, cur_target * p.force_deadband_ratio)
-            if abs(err_f) > deadband:
+            if hard_lock:
+                if err_f > deadband:
+                    # 严禁收紧：保持不低于当前 g_cmd（若有显著滞后则温和泄滞，绝不减小 g_cmd）
+                    self.g_cmd = max(self.g_cmd, float(g_actual) - 8.0)
+                elif err_f < -deadband:
+                    # 实测力高于目标时允许单向放松 (delta_g > 0)
+                    delta_g = -float(np.clip(strat.adaptive_k_adm * err_f, -p.max_step_u_per_tick, 0.0))
+                    self.g_cmd = float(np.clip(self.g_cmd + delta_g, strat.g_min_guard, 1000.0))
+            elif abs(err_f) > deadband:
                 delta_g = -float(np.clip(strat.adaptive_k_adm * err_f, -p.max_step_u_per_tick, p.max_step_u_per_tick))
                 self.g_cmd = float(np.clip(self.g_cmd + delta_g, strat.g_min_guard, 1000.0))
 
             warn_tag = " [⚠长时夹持注意散热]" if self._hold_t > p.max_hold_warn_s else ""
             slip_tag = f" | 防滑补力+{self._slip_boost_mn:.0f}mN({self._slip_events}次)" if self._slip_events > 0 else ""
-            msg = f"恒力保持 F={self._f_ema:.0f}/{cur_target:.0f}mN | {strat.descriptor} | Kp7={self.kp7_cmd:.0f}{slip_tag}{warn_tag}"
+            lock_tag = " [✓已锁停防过压]" if hard_lock else ""
+            msg = f"恒力保持 F={self._f_ema:.0f}/{cur_target:.0f}mN | {strat.descriptor} | Kp7={self.kp7_cmd:.0f}{lock_tag}{slip_tag}{warn_tag}"
             return self._emit(g_actual, self._f_ema, msg)
 
         return self._emit(g_actual, f_now, "压触力控运行中")

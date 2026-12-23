@@ -1,47 +1,62 @@
-calibrated: false
-updated_at: '2026-12-17 12:50:33'
+policy: fingertip_grasp_stop_v3
+calibrated: true
+updated_at: '2026-12-23 12:08:00'
 approach:
-  contact_force_thresh_mn: 220.0
-  approach_rate_u_per_s: 160.0
+  contact_force_thresh_mn: 55.0
+  contact_peak_thresh_mn: 28.0
+  approach_rate_u_per_s: 155.0
   empty_grasp_g_min: 35.0
 probe:
-  probe_max_delta_g: 48.0
-  probe_max_force_mn: 1050.0
-  probe_rate_u_per_s: 125.0
+  probe_max_delta_g: 28.0
+  probe_max_force_mn: 360.0
+  probe_rate_u_per_s: 105.0
   probe_relax_hold_s: 0.14
-continuous_mapping:
-  k_soft_ref: 8.0
+  peak_stop_mn: 105.0
+  stall_lag_stop_u: 13.5
+  stall_torque_stop_nm: 0.35
+minimum_sufficient_mapping:
+  k_soft_ref: 7.5
   k_rigid_ref: 110.0
-  force_min_mn: 520.0
-  force_max_mn: 3200.0
-  max_squeeze_soft_u: 110.0
-  max_squeeze_rigid_u: 42.0
+  base_contact_floor_mn: 90.0
+  target_force_per_taxel_mn: 16.0
+  init_force_min_mn: 140.0
+  init_force_max_mn: 950.0
+  ceiling_soft_mn: 750.0
+  ceiling_rigid_mn: 2600.0
+  max_squeeze_soft_u: 75.0
+  max_squeeze_rigid_u: 24.0
   kp7_soft: 110.0
   kp7_rigid: 220.0
 admittance_and_slip:
   admittance_alpha: 0.24
   admittance_k0: 14.0
-  force_deadband_ratio: 0.06
-  max_step_u_per_tick: 4.5
-  slip_cop_thresh_mm: 2.8
-  slip_force_drop_ratio: 0.2
+  force_deadband_ratio: 0.1
+  force_deadband_min_mn: 45.0
+  max_step_u_per_tick: 4.0
+  slip_cop_thresh_mm: 2.5
+  slip_force_drop_ratio: 0.18
   slip_boost_step_mn: 180.0
-  slip_max_boost_ratio: 0.45
 safety:
-  hard_force_limit_mn: 6500.0
+  hard_force_limit_mn: 5500.0
   max_temp_c: 65.0
   max_hold_warn_s: 30.0
 material_samples:
-- material: soft_sponge
+- material: soft_sponge_closed_loop
   timestamp: '2026-12-17 12:50:33'
   k_eff_mn_per_u: 7.34
-  yield_ratio: 2.0
-  relax_ratio: 0.009
-  stress_conc: 0.149
-  target_force_mn: 520.0
-  hold_force_mean_mn: 691.7
-  hold_ripple_pct: 13.44
   z_droop_mm: 0.42
-  adaptive_kp7: 110.0
-  slip_events: 1
-  lift_verified: false
+- material: bench_27_samples_5_categories
+  timestamp: '2026-12-23 12:01:33'
+  source: projects/grasp/01_data_collection/raw/tactile_grasp_bench/summary_latest.md
+  grasped_medians_mn:
+    rigid_light_pen: 344.0
+    rigid_heavy_phone: 1629.0
+    soft_elastic_sponge_paper: 166.0
+    deformable_thin_cap: 109.0
+    slippery_small_stone: 228.0
+  too_tight_medians_mn:
+    rigid_light_pen: 602.0
+    rigid_heavy_phone: 3415.0
+    soft_elastic_sponge_paper: 537.0
+    deformable_thin_cap: 484.0
+    slippery_small_stone: 342.0

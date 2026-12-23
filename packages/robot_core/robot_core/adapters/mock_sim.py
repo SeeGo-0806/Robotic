@@ -6,11 +6,20 @@ robot_core.adapters.mock_sim — 零硬件依赖的跨平台虚拟适配器（�
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from robot_core.action_result import (
+    ActionErrorCode,
+    ActionResult,
+    ActionSource,
+    ActionStatus,
+    CompletionLevel,
+    ExecutionStopped,
+)
 from robot_core.force_control import (
     AdaptiveTactileGripperController,
     TactileFeatures,
@@ -23,6 +32,10 @@ from robot_core.interfaces import (
     CameraAdapter,
     GripperAdapter,
     TactileAdapter,
+    _parse_optional_finite,
+    _parse_required_finite,
+    _parse_required_finite_seq,
+    _parse_timeout_s,
 )
 from robot_core.types import (
     ArmState,
@@ -33,16 +46,24 @@ from robot_core.types import (
 )
 
 
+def _mock_time() -> dict:
+    now = time.perf_counter()
+    return dict(timestamp=now, sample_time_s=now, clock_domain="host.perf_counter")
+
+
 @AdapterRegistry.register_arm("mock_arm")
 class MockArmAdapter(ArmAdapter):
     """纯数值虚拟机械臂适配器（支持任意 DOF，默认 6 轴）。"""
 
     def __init__(self, dof: int = 6, home_deg: Optional[Sequence[float]] = None, **_kw: Any) -> None:
         self._dof = int(dof)
+        if self._dof < 1:
+            raise ValueError("MockArm dof must be positive")
         self._connected = False
         self._enabled = False
         self._speed = 25.0
-        self._q_deg = list(home_deg) if home_deg is not None else [0.0, -55.0, -55.0, 0.0, -45.0, 0.0][: self._dof]
+        self._q_deg = list(home_deg) if home_deg is not None else [0.0, -55.0, -55.0, 0.0, -45.0, 0.0]
+        self._q_deg = self._q_deg[:self._dof]
         if len(self._q_deg) < self._dof:
             self._q_deg.extend([0.0] * (self._dof - len(self._q_deg)))
         self._ee_pos = [0.30, 0.0, 0.20]
@@ -81,7 +102,7 @@ class MockArmAdapter(ArmAdapter):
             T_base_ee=T.tolist(),
             busy=False,
             poll_hz=100.0,
-            timestamp=time.perf_counter(),
+            **_mock_time(),
             status_msg="MockArm 在线" if self._connected else "MockArm 离线",
         )
 
@@ -95,6 +116,94 @@ class MockArmAdapter(ArmAdapter):
         self._speed = float(np.clip(speed, 5.0, 100.0))
         return self._speed, "mock"
 
+    action_source = ActionSource.MOCK
+
+    def move_joints_result(
+        self,
+        joints_deg: Sequence[float],
+        gripper: Optional[float] = None,
+        speed: Optional[float] = None,
+        wait: bool = True,
+        timeout_s: float = 15.0,
+    ) -> ActionResult:
+        t0 = time.monotonic()
+        vals, err = _parse_required_finite_seq(joints_deg, "joints_deg", expected_len=self._dof)
+        if err is None:
+            _, err = _parse_optional_finite(gripper, "gripper")
+        if err is None:
+            _, err = _parse_optional_finite(speed, "speed")
+        if err is None:
+            timeout_val, err = _parse_timeout_s(timeout_s, "timeout_s")
+        else:
+            timeout_val = None
+        if err is not None:
+            return ActionResult(
+                action_type="move_joints",
+                status=ActionStatus.REJECTED,
+                completion_level=CompletionLevel.NONE,
+                error_code=ActionErrorCode.INVALID_ARGUMENT,
+                message=err,
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details={"expected_dof": self._dof, "dispatched": False},
+            )
+        assert vals is not None and timeout_val is not None
+        if not self._connected:
+            return ActionResult(
+                action_type="move_joints",
+                status=ActionStatus.REJECTED,
+                completion_level=CompletionLevel.NONE,
+                error_code=ActionErrorCode.NOT_CONNECTED,
+                message="MockArm 未连接",
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details={"dof": self._dof, "wait": bool(wait), "dispatched": False},
+            )
+        if not self._enabled:
+            return ActionResult(
+                action_type="move_joints",
+                status=ActionStatus.REJECTED,
+                completion_level=CompletionLevel.NONE,
+                error_code=ActionErrorCode.NOT_ENABLED,
+                message="MockArm 未使能",
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details={"dof": self._dof, "wait": bool(wait), "dispatched": False},
+            )
+        self._q_deg = vals
+        details = {"dof": self._dof, "wait": bool(wait), "timeout_s": timeout_val, "dispatched": True}
+        if not wait:
+            return ActionResult(
+                action_type="move_joints",
+                status=ActionStatus.SUBMITTED,
+                completion_level=CompletionLevel.SUBMISSION,
+                error_code=ActionErrorCode.NONE,
+                message="MockArm 关节目标已提交（模拟）",
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details=details,
+            )
+        return ActionResult(
+            action_type="move_joints",
+            status=ActionStatus.SUCCEEDED,
+            completion_level=CompletionLevel.DRIVER_REPORTED,
+            error_code=ActionErrorCode.NONE,
+            message="MockArm 关节运动模拟完成",
+            source=ActionSource.MOCK,
+            started_at=t0,
+            finished_at=time.monotonic(),
+            execution_stopped=ExecutionStopped.TRUE,
+            details=details,
+        )
+
     def move_joints(
         self,
         joints_deg: Sequence[float],
@@ -103,10 +212,98 @@ class MockArmAdapter(ArmAdapter):
         wait: bool = True,
         timeout_s: float = 15.0,
     ) -> bool:
-        if not self._connected or not self._enabled:
-            return False
-        self._q_deg = [float(x) for x in joints_deg[: self._dof]]
-        return True
+        res = self.move_joints_result(joints_deg, gripper=gripper, speed=speed, wait=wait, timeout_s=timeout_s)
+        return res.submitted if not wait else res.succeeded
+
+    def move_cartesian_result(
+        self,
+        xyz_m: Sequence[float],
+        mode: str = "MoveL",
+        arch_clearance_m: float = 0.06,
+        gripper_end: Optional[float] = None,
+        speed: Optional[float] = None,
+        wait: bool = True,
+        timeout_s: float = 20.0,
+    ) -> ActionResult:
+        t0 = time.monotonic()
+        vals, err = _parse_required_finite_seq(xyz_m, "xyz_m", expected_len=3)
+        if err is None:
+            _, err = _parse_required_finite(arch_clearance_m, "arch_clearance_m", non_negative=True)
+        if err is None:
+            _, err = _parse_optional_finite(gripper_end, "gripper_end")
+        if err is None:
+            _, err = _parse_optional_finite(speed, "speed")
+        if err is None:
+            timeout_val, err = _parse_timeout_s(timeout_s, "timeout_s")
+        else:
+            timeout_val = None
+        if err is not None:
+            return ActionResult(
+                action_type="move_cartesian",
+                status=ActionStatus.REJECTED,
+                completion_level=CompletionLevel.NONE,
+                error_code=ActionErrorCode.INVALID_ARGUMENT,
+                message=err,
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details={"mode": str(mode), "dispatched": False},
+            )
+        assert vals is not None and timeout_val is not None
+        if not self._connected:
+            return ActionResult(
+                action_type="move_cartesian",
+                status=ActionStatus.REJECTED,
+                completion_level=CompletionLevel.NONE,
+                error_code=ActionErrorCode.NOT_CONNECTED,
+                message="MockArm 未连接",
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details={"mode": str(mode), "wait": bool(wait), "dispatched": False},
+            )
+        if not self._enabled:
+            return ActionResult(
+                action_type="move_cartesian",
+                status=ActionStatus.REJECTED,
+                completion_level=CompletionLevel.NONE,
+                error_code=ActionErrorCode.NOT_ENABLED,
+                message="MockArm 未使能",
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details={"mode": str(mode), "wait": bool(wait), "dispatched": False},
+            )
+        self._ee_pos = vals
+        details = {"mode": str(mode), "wait": bool(wait), "timeout_s": timeout_val, "dispatched": True}
+        if not wait:
+            return ActionResult(
+                action_type="move_cartesian",
+                status=ActionStatus.SUBMITTED,
+                completion_level=CompletionLevel.SUBMISSION,
+                error_code=ActionErrorCode.NONE,
+                message=f"MockArm {mode} 已提交（模拟）",
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details=details,
+            )
+        return ActionResult(
+            action_type="move_cartesian",
+            status=ActionStatus.SUCCEEDED,
+            completion_level=CompletionLevel.DRIVER_REPORTED,
+            error_code=ActionErrorCode.NONE,
+            message=f"MockArm {mode} 到位",
+            source=ActionSource.MOCK,
+            started_at=t0,
+            finished_at=time.monotonic(),
+            execution_stopped=ExecutionStopped.TRUE,
+            details=details,
+        )
 
     def move_cartesian(
         self,
@@ -118,13 +315,20 @@ class MockArmAdapter(ArmAdapter):
         wait: bool = True,
         timeout_s: float = 20.0,
     ) -> Tuple[bool, str]:
-        if not self._connected or not self._enabled:
-            return False, "MockArm 未使能"
-        self._ee_pos = [float(x) for x in xyz_m[:3]]
-        return True, f"MockArm {mode} 到位"
+        res = self.move_cartesian_result(
+            xyz_m,
+            mode=mode,
+            arch_clearance_m=arch_clearance_m,
+            gripper_end=gripper_end,
+            speed=speed,
+            wait=wait,
+            timeout_s=timeout_s,
+        )
+        return (res.submitted if not wait else res.succeeded), res.message
 
     def safe_park(self) -> bool:
-        self._q_deg = [0.0, -35.0, -45.0, 0.0, -25.0, 0.0][: self._dof]
+        park = [0.0, -35.0, -45.0, 0.0, -25.0, 0.0]
+        self._q_deg = park[:self._dof] + [0.0] * max(0, self._dof - len(park))
         return True
 
 
@@ -170,7 +374,7 @@ class MockTactileAdapter(TactileAdapter):
             taxels_left_mm=self._taxels,
             taxels_right_mm=self._taxels,
             fps=60.0 if self._connected else 0.0,
-            timestamp=time.perf_counter(),
+            **_mock_time(),
             source="mock" if self._connected else "disconnected",
             status_msg="MockTactile 在线" if self._connected else "MockTactile 离线",
         )
@@ -215,15 +419,88 @@ class MockGripperAdapter(GripperAdapter):
             kp_cmd=st.kp7_cmd,
             slip_events=st.slip_events,
             force_ctrl_msg=st.message,
-            timestamp=time.perf_counter(),
+            **_mock_time(),
+        )
+
+    def set_speed(self, gripper_speed: float) -> float:
+        self._gripper_speed = float(np.clip(gripper_speed, 5.0, 300.0))
+        return self._gripper_speed
+
+    action_source = ActionSource.MOCK
+
+    def set_position_result(
+        self,
+        pos_0_1000: float,
+        speed: Optional[float] = None,
+        wait: bool = False,
+    ) -> ActionResult:
+        t0 = time.monotonic()
+        pos_val, err = _parse_required_finite(pos_0_1000, "pos_0_1000")
+        if err is None:
+            speed_val, err = _parse_optional_finite(speed, "speed")
+        else:
+            speed_val = None
+        if err is not None:
+            return ActionResult(
+                action_type="set_gripper_position",
+                status=ActionStatus.REJECTED,
+                completion_level=CompletionLevel.NONE,
+                error_code=ActionErrorCode.INVALID_ARGUMENT,
+                message=err,
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details={"dispatched": False},
+            )
+        assert pos_val is not None
+        if not self._connected:
+            return ActionResult(
+                action_type="set_gripper_position",
+                status=ActionStatus.REJECTED,
+                completion_level=CompletionLevel.NONE,
+                error_code=ActionErrorCode.NOT_CONNECTED,
+                message="MockGripper 未连接",
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details={"target_pos": pos_val, "wait": bool(wait), "dispatched": False},
+            )
+        self._ctrl.stop()
+        self._pos = float(np.clip(pos_val, 0.0, 1000.0))
+        details: dict[str, Any] = {"target_pos": self._pos, "wait": bool(wait), "dispatched": True}
+        if speed_val is not None:
+            details["speed"] = speed_val
+        if not wait:
+            return ActionResult(
+                action_type="set_gripper_position",
+                status=ActionStatus.SUBMITTED,
+                completion_level=CompletionLevel.SUBMISSION,
+                error_code=ActionErrorCode.NONE,
+                message="MockGripper 目标已提交（模拟）",
+                source=ActionSource.MOCK,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                execution_stopped=ExecutionStopped.UNKNOWN,
+                details=details,
+            )
+        return ActionResult(
+            action_type="set_gripper_position",
+            status=ActionStatus.SUCCEEDED,
+            completion_level=CompletionLevel.DRIVER_REPORTED,
+            error_code=ActionErrorCode.NONE,
+            message="MockGripper 位置设置模拟完成",
+            source=ActionSource.MOCK,
+            started_at=t0,
+            finished_at=time.monotonic(),
+            execution_stopped=ExecutionStopped.TRUE,
+            details=details,
         )
 
     def set_position(self, pos_0_1000: float, speed: Optional[float] = None, wait: bool = False) -> bool:
-        if not self._connected:
-            return False
-        self._ctrl.stop()
-        self._pos = float(np.clip(pos_0_1000, 0.0, 1000.0))
-        return True
+        res = self.set_position_result(pos_0_1000, speed=speed, wait=wait)
+        return res.submitted if not wait else res.succeeded
 
     def start_adaptive_grasp(self, timeout_s: float = 8.0) -> GripperState:
         self._ctrl.start_grasp(self._pos)
@@ -270,6 +547,6 @@ class MockCameraAdapter(CameraAdapter):
                 width=self._w, height=self._h, fx=430.0, fy=430.0, cx=self._w * 0.5, cy=self._h * 0.5
             ),
             fps=30.0 if self._connected else 0.0,
-            timestamp=time.perf_counter(),
+            **_mock_time(),
             status_msg="MockCamera 在线" if self._connected else "MockCamera 离线",
         )

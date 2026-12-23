@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robot-core"
-version = "1.0.0"
+version = "1.0.2"
 description = "Hardware-abstracted, UI-free cross-platform robotics low-level control & sensor pack"
 requires-python = ">=3.10"
 dependencies = [
@@ -13,6 +13,13 @@ dependencies = [
     "PyYAML>=6.0",
 ]
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["robot_core*"]
+[tool.setuptools]
+include-package-data = false
+packages = ["robot_core", "robot_core.adapters", "robot_core.profiles"]
+
+# Keep a single source for development and wheel builds. Never glob lab YAML.
+[tool.setuptools.package-dir]
+"robot_core.profiles" = "configs/profiles"
+
+[tool.setuptools.package-data]
+"robot_core.profiles" = ["mock_robot_dev.yaml"]

@@ -7,10 +7,11 @@ robot_core.adapters.realsense_d405 — Intel RealSense D405 相机适配器（�
 
 from __future__ import annotations
 
-import time
+import math
 from typing import Any, Tuple
 
 from robot_core.interfaces import AdapterRegistry, CameraAdapter
+from robot_core.realsense_d405 import RealSenseD405Worker
 from robot_core.types import CameraFrame, CameraIntrinsicsData
 
 
@@ -18,41 +19,31 @@ from robot_core.types import CameraFrame, CameraIntrinsicsData
 class RealSenseD405Adapter(CameraAdapter):
     """Intel RealSense D405 标准相机适配器。"""
 
-    def __init__(self, name: str = "wrist_d405", width: int = 640, height: int = 480, fps: int = 30, **_kw: Any) -> None:
+    def __init__(self, name: str = "wrist_d405", width: int = 640, height: int = 480,
+                 fps: int = 30, serial_number: str = "", **_kw: Any) -> None:
         self._name = str(name)
-        self._w = int(width)
-        self._h = int(height)
-        self._fps = int(fps)
-        self._worker: Any = None
+        # One worker per adapter. Construction never imports or enumerates the SDK.
+        self._worker = RealSenseD405Worker(width, height, fps, serial_number)
 
     def connect(self, **kwargs: Any) -> Tuple[bool, str]:
-        from studio.drivers.realsense_d405 import RealSenseD405Worker
-
-        if self._worker is None:
-            self._worker = RealSenseD405Worker(width=self._w, height=self._h, fps=self._fps)
-        self._worker.start()
         wait_s = float(kwargs.get("wait_first_frame_s", 2.0))
-        t0 = time.perf_counter()
-        while time.perf_counter() - t0 < wait_s:
-            if self._worker.get_latest() is not None:
-                return True, f"RealSense D405 ({self._name}) 出流正常"
-            time.sleep(0.05)
-        return False, str(self._worker.status_message)
+        if not math.isfinite(wait_s) or wait_s <= 0:
+            return False, "D405 wait_first_frame_s 必须为有限正数"
+        self._worker.start()
+        if self._worker.wait_first_frame(wait_s):
+            return True, f"RealSense D405 ({self._name}) 出流正常"
+        reason = self._worker.status_message
+        self._worker.stop()
+        return False, f"D405 首帧不可用: {reason}"
 
     def disconnect(self) -> None:
-        if self._worker is not None:
-            try:
-                self._worker.stop()
-            except Exception:
-                pass
+        self._worker.stop()
 
     @property
     def is_connected(self) -> bool:
-        return bool(self._worker is not None and self._worker.get_latest() is not None)
+        return self._worker.is_connected
 
     def get_frame(self) -> CameraFrame:
-        if self._worker is None:
-            return CameraFrame(name=self._name)
         pkt = self._worker.get_latest()
         if pkt is None:
             return CameraFrame(name=self._name, connected=False, status_msg=str(self._worker.status_message))
@@ -73,5 +64,8 @@ class RealSenseD405Adapter(CameraAdapter):
             ),
             fps=float(pkt.fps),
             timestamp=float(pkt.timestamp),
+            received_at_s=pkt.received_at_s,
+            received_clock_domain="host.perf_counter" if pkt.received_at_s is not None else "unknown",
+            serial_number=str(getattr(pkt, "serial_number", "") or ""),
             status_msg=f"D405 在线 ({pkt.fps:.0f} FPS)",
         )
