@@ -2932,6 +2932,12 @@ class RealRobotController:
     def _worker_loop(self, port: str, version: str, session_id: Optional[int] = None) -> None:
         my_session_id = self._session_id if session_id is None else int(session_id)
         local_robot = None
+        if os.name == "nt":
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 2)
+            except Exception:
+                pass
         try:
             self._ensure_fk()
             import alicia_m_sdk

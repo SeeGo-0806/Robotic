@@ -83,10 +83,22 @@ class Yolo11SegOnnxRunner:
                 f"未找到训练导出的 ONNX 模型: {onnx_path}\n"
                 "请先完成 Stage 1~4（数据采集 -> 标注 -> 划分 -> 运行 train_yolo11_seg.py）！"
             )
+        import os
         import onnxruntime as ort
 
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-        self.session = ort.InferenceSession(str(onnx_path), providers=providers)
+        avail = set(ort.get_available_providers())
+        preferred = ("CUDAExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider")
+        providers = [p for p in preferred if p in avail] or ["CPUExecutionProvider"]
+
+        sess_opts = ort.SessionOptions()
+        cpu_budget = min(4, max(2, (os.cpu_count() or 4) // 2))
+        sess_opts.intra_op_num_threads = cpu_budget
+        sess_opts.inter_op_num_threads = 1
+        sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        if "DmlExecutionProvider" in providers:
+            sess_opts.enable_mem_pattern = False
+
+        self.session = ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
         self.input_name = self.session.get_inputs()[0].name
         self.imgsz = int(self.session.get_inputs()[0].shape[2])
         self.conf_th = float(conf_th)
