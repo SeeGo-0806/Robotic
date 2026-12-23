@@ -15,6 +15,9 @@ workspace_manager.py — 腕部 D405 相机驱动的多工作区间自动发现�
 from __future__ import annotations
 
 import datetime
+import math
+import os
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -202,22 +205,86 @@ class WorkspaceManager:
         if self.active_zone_id not in self.zones:
             self.active_zone_id = next(iter(self.zones.keys()))
 
-    def save(self) -> None:
+    @staticmethod
+    def _clone_zone(zone: WorkspaceZone) -> WorkspaceZone:
+        if not isinstance(zone, WorkspaceZone):
+            return zone
+        return WorkspaceZone(
+            zone_id=zone.zone_id,
+            label=zone.label,
+            x_min=zone.x_min,
+            x_max=zone.x_max,
+            y_min=zone.y_min,
+            y_max=zone.y_max,
+            z_table_m=zone.z_table_m,
+            z_clearance_m=zone.z_clearance_m,
+            source=zone.source,
+            aruco_id=zone.aruco_id,
+            scan_joints_deg=(
+                list(zone.scan_joints_deg)
+                if isinstance(zone.scan_joints_deg, (list, tuple))
+                else zone.scan_joints_deg
+            ),
+        )
+
+    def snapshot_state(self) -> Tuple[Dict[str, WorkspaceZone], str]:
+        return (
+            {zid: self._clone_zone(z) for zid, z in self.zones.items()},
+            str(self.active_zone_id),
+        )
+
+    def restore_state(self, snapshot: Tuple[Dict[str, WorkspaceZone], str]) -> None:
+        zones_snap, active_snap = snapshot
+        self.zones = {zid: self._clone_zone(z) for zid, z in zones_snap.items()}
+        self.active_zone_id = str(active_snap)
+
+    def save(self, global_table_z_m: Optional[float] = None) -> None:
         cfg: Dict[str, Any] = {}
         if self.calib_yaml.exists():
-            try:
-                loaded = yaml.safe_load(self.calib_yaml.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    cfg = loaded
-            except Exception:
-                pass
+            loaded = yaml.safe_load(self.calib_yaml.read_text(encoding="utf-8"))
+            if loaded is None:
+                cfg = {}
+            elif isinstance(loaded, dict):
+                cfg = loaded
+            else:
+                raise ValueError(f"Invalid workspace config mapping in {self.calib_yaml}")
         cfg["active_workspace"] = self.active_zone_id
         cfg["workspaces"] = {zid: z.to_yaml_dict() for zid, z in self.zones.items()}
+        if global_table_z_m is not None:
+            if isinstance(global_table_z_m, (bool, np.bool_)):
+                raise ValueError("global_table_z_m must be a finite number")
+            tz_val = float(global_table_z_m)
+            if not math.isfinite(tz_val):
+                raise ValueError("global_table_z_m must be a finite number")
+            wb = cfg.setdefault("workbench", {})
+            if wb is None:
+                wb = {}
+                cfg["workbench"] = wb
+            elif not isinstance(wb, dict):
+                raise ValueError(f"Invalid workbench config mapping in {self.calib_yaml}")
+            existing_tz = wb.get("table_z_offset_m")
+            if existing_tz is not None:
+                if isinstance(existing_tz, (bool, np.bool_)):
+                    raise ValueError(f"Invalid workbench.table_z_offset_m in {self.calib_yaml}")
+                existing_val = float(existing_tz)
+                if not math.isfinite(existing_val):
+                    raise ValueError(f"Invalid workbench.table_z_offset_m in {self.calib_yaml}")
+                tz_val = max(existing_val, tz_val)
+            wb["table_z_offset_m"] = tz_val
+        payload = yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False)
         self.calib_yaml.parent.mkdir(parents=True, exist_ok=True)
-        self.calib_yaml.write_text(
-            yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
+        tmp_path = self.calib_yaml.with_name(
+            f".{self.calib_yaml.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
         )
+        try:
+            tmp_path.write_text(payload, encoding="utf-8")
+            os.replace(tmp_path, self.calib_yaml)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def get_active(self) -> WorkspaceZone:
         if self.active_zone_id in self.zones:
@@ -227,27 +294,100 @@ class WorkspaceManager:
     def set_active(self, zone_id: str, save_yaml: bool = True) -> Optional[WorkspaceZone]:
         if zone_id not in self.zones:
             return None
+        snap = self.snapshot_state() if save_yaml else None
         self.active_zone_id = zone_id
         if save_yaml:
-            self.save()
+            try:
+                self.save()
+            except Exception:
+                if snap is not None:
+                    self.restore_state(snap)
+                raise
         return self.zones[zone_id]
 
-    def add_or_update(self, zone: WorkspaceZone, activate: bool = True, save_yaml: bool = True) -> WorkspaceZone:
-        self.zones[zone.zone_id] = zone
+    def add_or_update(
+        self,
+        zone: WorkspaceZone,
+        activate: bool = True,
+        save_yaml: bool = True,
+        global_table_z_m: Optional[float] = None,
+    ) -> WorkspaceZone:
+        snap = self.snapshot_state() if save_yaml else None
+        cloned = self._clone_zone(zone)
+        self.zones[cloned.zone_id] = cloned
         if activate:
-            self.active_zone_id = zone.zone_id
+            self.active_zone_id = cloned.zone_id
         if save_yaml:
-            self.save()
-        return zone
+            try:
+                if global_table_z_m is not None:
+                    self.save(global_table_z_m=global_table_z_m)
+                else:
+                    self.save()
+            except Exception:
+                if snap is not None:
+                    self.restore_state(snap)
+                raise
+        return self.zones[cloned.zone_id]
 
-    def delete(self, zone_id: str, save_yaml: bool = True) -> bool:
-        if zone_id not in self.zones or len(self.zones) <= 1:
+    def add_or_update_many(
+        self,
+        zones: Sequence[WorkspaceZone],
+        active_zone_id: Optional[str] = None,
+        save_yaml: bool = True,
+    ) -> Optional[WorkspaceZone]:
+        if not zones:
+            return None
+        snap = self.snapshot_state()
+        try:
+            for zone in zones:
+                cloned = self._clone_zone(zone)
+                self.zones[cloned.zone_id] = cloned
+            if active_zone_id is not None:
+                if active_zone_id not in self.zones:
+                    raise KeyError(f"Unknown active_zone_id: {active_zone_id}")
+                self.active_zone_id = active_zone_id
+            if save_yaml:
+                self.save()
+        except Exception:
+            self.restore_state(snap)
+            raise
+        return self.zones.get(self.active_zone_id)
+
+    def can_delete(self, zone_id: str) -> bool:
+        return zone_id in self.zones and len(self.zones) > 1
+
+    def preview_delete_next_active(self, zone_id: str) -> Optional[WorkspaceZone]:
+        if not self.can_delete(zone_id):
+            return None
+        if self.active_zone_id != zone_id:
+            return self._clone_zone(self.get_active())
+        for zid, zone in self.zones.items():
+            if zid != zone_id:
+                return self._clone_zone(zone)
+        return None
+
+    def delete(
+        self,
+        zone_id: str,
+        save_yaml: bool = True,
+        next_active_id: Optional[str] = None,
+    ) -> bool:
+        if not self.can_delete(zone_id):
             return False
-        del self.zones[zone_id]
-        if self.active_zone_id == zone_id:
-            self.active_zone_id = next(iter(self.zones.keys()))
-        if save_yaml:
-            self.save()
+        snap = self.snapshot_state() if save_yaml else None
+        try:
+            del self.zones[zone_id]
+            if self.active_zone_id == zone_id:
+                if next_active_id is not None and next_active_id in self.zones:
+                    self.active_zone_id = next_active_id
+                else:
+                    self.active_zone_id = next(iter(self.zones.keys()))
+            if save_yaml:
+                self.save()
+        except Exception:
+            if snap is not None:
+                self.restore_state(snap)
+            raise
         return True
 
     def create_zone_from_roi(

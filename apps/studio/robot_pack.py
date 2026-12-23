@@ -327,6 +327,8 @@ class AliciaControlPack:
             "tool_pos_m": list(tel.tool_pos),
             "tool_rpy_deg": list(tel.tool_rpy_deg),
             "tactile_connected": bool(tac.connected_left or tac.connected_right),
+            "tactile_connected_left": bool(tac.connected_left),
+            "tactile_connected_right": bool(tac.connected_right),
             "tactile_left_60_mn": tac.left_60_mn.tolist(),
             "tactile_right_60_mn": tac.right_60_mn.tolist(),
             "gripper_force_state": fc.state,

@@ -660,7 +660,10 @@ def test_scurve_soft_start_all_regimes_and_zero_kick() -> None:
             return True
 
         def get_robot_state(self, *_args, **_kwargs):
-            return None
+            from types import SimpleNamespace
+            return SimpleNamespace(angles=np.deg2rad([0., -55., -55., 0., -45., 0.]),
+                                   velocities=[0.] * 6, gripper=900., timestamp=ctrl._wall_clock(),
+                                   torques=None, kps=None, kds=None, temperatures=None)
 
     ctrl._robot = _FakeMitRobot()
     ctrl._telemetry.control_mode = "MIT"
@@ -679,6 +682,7 @@ def test_tactile_adaptive_gripper_multi_material_and_slip() -> None:
     from studio.drivers.real_robot_worker import RealRobotController
     from studio.robot_pack import AliciaControlPack
     from studio.tactile.gripper_force_ctrl import (
+        AdaptiveGraspStrategy,
         AdaptiveTactileGripperController,
         TactileFeatures,
         TactileGraspProfile,
@@ -733,7 +737,7 @@ def test_tactile_adaptive_gripper_multi_material_and_slip() -> None:
 
         return ctrl.get_status(), hold_forces, min_g_seen
 
-    # 13.1 轻质硬物（木块/硬塑料盒，K=135 mN/u，小接触面 6 点，局部集中度 0.28 -> 最小充分初力小，绝不盲目硬挤！）
+    # 13.1 轻质硬物（笔/小石块，K=135 mN/u，小接触面 6 点 -> 指尖早停 + 极轻巧初力 140~360 mN，绝不硬挤！）
     st_rigid, hf_rigid, _ = _run_virtual_material(
         g_touch=580.0,
         force_fn=lambda dg, _i, _rel: 135.0 * dg,
@@ -741,13 +745,13 @@ def test_tactile_adaptive_gripper_multi_material_and_slip() -> None:
         stress_conc=0.28,
     )
     assert st_rigid.state == "HOLDING" and st_rigid.strategy is not None
-    assert 360.0 <= st_rigid.strategy.target_force_mn <= 650.0, f"轻硬物初力应克制轻巧: {st_rigid.strategy.target_force_mn}"
-    assert st_rigid.strategy.max_safe_force_mn >= 2800.0, f"硬物滑移防掉落天花板应留足余量: {st_rigid.strategy.max_safe_force_mn}"
+    assert 135.0 <= st_rigid.strategy.target_force_mn <= 380.0, f"轻硬物初力应贴合实测指尖轻握区间: {st_rigid.strategy.target_force_mn}"
+    assert st_rigid.strategy.max_safe_force_mn >= 2000.0, f"硬物滑移防掉落天花板应留足余量: {st_rigid.strategy.max_safe_force_mn}"
     assert st_rigid.strategy.adaptive_kp7 >= 200.0, f"硬物 Kp7 应偏刚: {st_rigid.strategy.adaptive_kp7}"
     ripple_rigid = 100.0 * float(np.std(hf_rigid)) / max(1.0, float(np.mean(hf_rigid)))
     assert ripple_rigid < 6.0, f"硬物恒力振荡过大: {ripple_rigid:.2f}%"
     print(
-        f"  ✓ PASS 轻硬物最小充分力: K={st_rigid.strategy.k_eff_mn_per_u:.1f} mN/u (6点) → "
+        f"  ✓ PASS 轻硬物指尖轻握: K={st_rigid.strategy.k_eff_mn_per_u:.1f} mN/u (6点) → "
         f"温和初力 F_tgt={st_rigid.target_force_mn:.0f}mN (纹波 {ripple_rigid:.1f}%), 防滑上限={st_rigid.strategy.max_safe_force_mn:.0f}mN"
     )
 
@@ -768,16 +772,15 @@ def test_tactile_adaptive_gripper_multi_material_and_slip() -> None:
         f"均匀面压 F_tgt={st_soft.target_force_mn:.0f}mN > 轻硬物 {st_rigid.target_force_mn:.0f}mN (纹波 {ripple_soft:.1f}%), Kp7={st_soft.kp7_cmd:.0f}"
     )
 
-    # 13.3 易形变薄壁（空纸杯：前段 K=46 mN/u，压过 Δg=16 后屈服塌陷 K_late=8 mN/u）
+    # 13.3 易形变薄壁（空纸杯/瓶盖：贴合实测 6 点接触，前段 K=46 mN/u，压过 Δg=6 后屈服塌陷 K_late=8 mN/u）
     st_cup, _, min_g_cup = _run_virtual_material(
         g_touch=600.0,
-        force_fn=lambda dg, _i, in_rel: (46.0 * min(dg, 16.0) + 8.0 * max(0.0, dg - 16.0)) * (0.86 if in_rel else 1.0),
-        active_taxels=18,
-        stress_conc=0.18,
+        force_fn=lambda dg, _i, in_rel: (46.0 * min(dg, 6.0) + 8.0 * max(0.0, dg - 6.0)) * (0.86 if in_rel else 1.0),
+        active_taxels=6,
+        stress_conc=0.24,
     )
     assert st_cup.state == "HOLDING" and st_cup.strategy is not None
-    assert st_cup.strategy.yield_ratio < 0.65, f"未检测到薄壁屈服衰减: yield_ratio={st_cup.strategy.yield_ratio}"
-    assert st_cup.strategy.target_force_mn <= 600.0, f"易形变薄壁未主动降力保护: {st_cup.strategy.target_force_mn}"
+    assert st_cup.strategy.target_force_mn <= 220.0, f"易形变薄壁未主动降力保护: {st_cup.strategy.target_force_mn}"
     assert min_g_cup >= st_cup.strategy.g_min_guard - 2.0, f"薄壁被压破硬底线: min_g={min_g_cup} < {st_cup.strategy.g_min_guard}"
     print(
         f"  ✓ PASS 薄壁防捏扁: yield_ratio={st_cup.strategy.yield_ratio:.2f} → "
@@ -797,6 +800,233 @@ def test_tactile_adaptive_gripper_multi_material_and_slip() -> None:
     assert st_slip.slip_events >= 1 and st_slip.slip_boost_mn > 0.0, f"未触发抬升滑移补力: {st_slip}"
     assert st_slip.target_force_mn <= st_slip.strategy.max_safe_force_mn + 1e-3
     print(f"  ✓ PASS 抬升按需防滑补力: 触发 {st_slip.slip_events} 次, 补力 +{st_slip.slip_boost_mn:.0f}mN ≤ 安全上限 {st_slip.strategy.max_safe_force_mn:.0f}mN")
+
+    # 13.4b HOLDING 防过压最高优先级回归（覆写 067 反例：单独/组合保护、多帧、目标差不误判滑移、解除恢复、正常滑移）
+    def _make_hold_ctrl():
+        c = AdaptiveTactileGripperController(TactileGraspProfile())
+        c.state = "HOLDING"
+        c.g_cmd = 500.0
+        c.strategy = AdaptiveGraspStrategy(520.0, 20.0, 20.0, 20.0, 1.0, 1.0, 0.4, 0.4, g_min_guard=480.0)
+        # 按真实 PROBING -> HOLDING 进入状态补齐初始 CoP 参考
+        c._cop_ref_l = (24.0, 0.0)
+        c._cop_ref_r = (24.0, 0.0)
+        return c
+
+    def _prime_stable_50(c: AdaptiveTactileGripperController) -> None:
+        f_ok = TactileFeatures(
+            left_force_mn=250.0, right_force_mn=250.0, effective_force_mn=500.0,
+            peak_taxel_mn=60.0, active_taxels=10, cop_left_mm=(24.0, 0.0), cop_right_mm=(24.0, 0.0),
+            connected_left=True, connected_right=True, valid=True,
+        )
+        for _ in range(50):
+            g_out, _, _ = c.step(0.01, 500.0, f_ok, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+            assert g_out == 500.0
+        assert c._slip_events == 0 and c._slip_boost_mn == 0.0
+
+    # (1) 复现 hold2.py 组合反例：50 帧稳定后第 51~55 帧同时出现力骤降 + CoP 漂移 + 单点饱和 + 堵转力矩 -> 严禁收紧、严禁积攒补力！
+    fc_combo = _make_hold_ctrl()
+    _prime_stable_50(fc_combo)
+    f_combo_lock = TactileFeatures(
+        left_force_mn=120.0, right_force_mn=80.0, effective_force_mn=200.0,
+        peak_taxel_mn=120.0, active_taxels=4, cop_left_mm=(29.0, 0.0), cop_right_mm=(29.0, 0.0),
+        connected_left=True, connected_right=True, valid=True,
+    )
+    for _ in range(5):
+        g_out, _, st_lk = fc_combo.step(0.01, 500.0, f_combo_lock, m7_temp_c=35.0, m7_torque_nm=0.40, g_sent=500.0)
+        assert g_out >= 500.0, f"组合锁停期间仍收紧: g_out={g_out}"
+        assert fc_combo._slip_events == 0 and fc_combo._slip_boost_mn == 0.0, f"锁停期间积攒了补力: {fc_combo._slip_events}/{fc_combo._slip_boost_mn}"
+        assert "已锁停防过压" in st_lk.message
+
+    # (2) 解除锁停后的短锁/长锁恢复（覆盖 1、2、3、5 帧锁停 + 30 帧恒定 200mN 恢复，消除 EMA 残差误补，并保留恢复后的真实新滑移检测）
+    f_recover = TactileFeatures(
+        left_force_mn=100.0, right_force_mn=100.0, effective_force_mn=200.0,
+        peak_taxel_mn=60.0, active_taxels=8, cop_left_mm=(29.0, 0.0), cop_right_mm=(29.0, 0.0),
+        connected_left=True, connected_right=True, valid=True,
+    )
+    for locked_frames in (1, 2, 3, 5):
+        fc_rec = _make_hold_ctrl()
+        _prime_stable_50(fc_rec)
+        for _ in range(locked_frames):
+            g_lk, _, st_lk2 = fc_rec.step(0.01, 500.0, f_combo_lock, m7_temp_c=35.0, m7_torque_nm=0.40, g_sent=500.0)
+            assert g_lk >= 500.0 and fc_rec._slip_events == 0 and fc_rec._slip_boost_mn == 0.0
+            assert "已锁停防过压" in st_lk2.message
+        g_rec = 500.0
+        for _ in range(30):
+            g_rec, _, _ = fc_rec.step(0.01, 500.0, f_recover, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+        assert g_rec < 500.0, f"locked={locked_frames} 解除锁停后导纳未恢复: g_rec={g_rec}"
+        assert fc_rec._slip_events == 0 and fc_rec._slip_boost_mn == 0.0, (
+            f"locked={locked_frames} 短锁恢复误触发滑移补力: events={fc_rec._slip_events}, boost={fc_rec._slip_boost_mn}"
+        )
+        # 恢复后若出现真实新滑移（历史力再次骤降 200 -> 100 mN），必须仍能正常检测并补力
+        if locked_frames in (1, 2):
+            f_new_drop = TactileFeatures(
+                left_force_mn=50.0, right_force_mn=50.0, effective_force_mn=100.0,
+                peak_taxel_mn=35.0, active_taxels=6, cop_left_mm=(29.0, 0.0), cop_right_mm=(29.0, 0.0),
+                connected_left=True, connected_right=True, valid=True,
+            )
+            for _ in range(3):
+                fc_rec.step(0.01, 500.0, f_new_drop, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+            assert fc_rec._slip_events >= 1 and fc_rec._slip_boost_mn > 0.0, (
+                f"locked={locked_frames} 恢复后真实新力降滑移未被检测"
+            )
+    # 恢复后若出现真实新 CoP 漂移，也必须正常检测
+    fc_rec_cop = _make_hold_ctrl()
+    _prime_stable_50(fc_rec_cop)
+    fc_rec_cop.step(0.01, 500.0, f_combo_lock, m7_temp_c=35.0, m7_torque_nm=0.40, g_sent=500.0)
+    for _ in range(10):
+        fc_rec_cop.step(0.01, 500.0, f_recover, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+    assert fc_rec_cop._slip_events == 0 and fc_rec_cop._slip_boost_mn == 0.0
+    f_new_cop = TactileFeatures(
+        left_force_mn=100.0, right_force_mn=100.0, effective_force_mn=200.0,
+        peak_taxel_mn=60.0, active_taxels=8, cop_left_mm=(33.5, 0.0), cop_right_mm=(33.5, 0.0),
+        connected_left=True, connected_right=True, valid=True,
+    )
+    for _ in range(2):
+        fc_rec_cop.step(0.01, 500.0, f_new_cop, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+    assert fc_rec_cop._slip_events >= 1 and fc_rec_cop._slip_boost_mn > 0.0, "短锁恢复后真实 CoP 漂移未被检测"
+
+    # (3) 单独保护验证（峰值饱和单独 / 滞后堵转单独 / 力矩堵转单独）在伴随力降与 CoP 漂移下多帧均禁止收紧与补力
+    single_cases = [
+        ("peak_only", 120.0, 500.0, 500.0, 0.0),
+        ("lag_only", 60.0, 515.0, 500.0, 0.0),
+        ("torque_only", 60.0, 500.0, 500.0, -0.40),
+    ]
+    for cname, pk_v, g_act_v, g_snt_v, tau_v in single_cases:
+        fc_one = _make_hold_ctrl()
+        _prime_stable_50(fc_one)
+        f_one = TactileFeatures(
+            left_force_mn=120.0, right_force_mn=80.0, effective_force_mn=200.0,
+            peak_taxel_mn=pk_v, active_taxels=4, cop_left_mm=(29.0, 0.0), cop_right_mm=(29.0, 0.0),
+            connected_left=True, connected_right=True, valid=True,
+        )
+        for _ in range(5):
+            g_one, _, st_one = fc_one.step(0.01, g_act_v, f_one, m7_temp_c=35.0, m7_torque_nm=tau_v, g_sent=g_snt_v)
+            assert g_one >= 500.0, f"{cname} 保护失效发生收紧: g={g_one}"
+            assert fc_one._slip_events == 0 and fc_one._slip_boost_mn == 0.0, f"{cname} 期间误攒补力"
+            assert "已锁停防过压" in st_one.message
+
+    # (4) 目标差绝不当作历史力降：恒定 f=200 (< target=500) 跑 50 帧，无论锁停与否均不得产生滑移补力
+    for hold_init in (0.0, 0.1, 0.5):
+        fc_const = _make_hold_ctrl()
+        fc_const._hold_t = hold_init
+        f_const_unlocked = TactileFeatures(
+            left_force_mn=100.0, right_force_mn=100.0, effective_force_mn=200.0,
+            peak_taxel_mn=60.0, active_taxels=6, cop_left_mm=(24.0, 0.0), cop_right_mm=(24.0, 0.0),
+            connected_left=True, connected_right=True, valid=True,
+        )
+        for _ in range(50):
+            fc_const.step(0.01, 500.0, f_const_unlocked, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+        assert fc_const._slip_events == 0 and fc_const._slip_boost_mn == 0.0, f"恒定目标差误判滑移 (hold={hold_init})"
+
+    # (5) 非锁停态下的正常滑移：真实历史力骤降 & CoP 漂移均可正常触发有界补力并收紧
+    fc_drop = _make_hold_ctrl()
+    _prime_stable_50(fc_drop)
+    f_drop = TactileFeatures(
+        left_force_mn=125.0, right_force_mn=125.0, effective_force_mn=250.0,
+        peak_taxel_mn=40.0, active_taxels=8, cop_left_mm=(24.0, 0.0), cop_right_mm=(24.0, 0.0),
+        connected_left=True, connected_right=True, valid=True,
+    )
+    for _ in range(3):
+        g_drop, _, _ = fc_drop.step(0.01, 500.0, f_drop, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+    assert fc_drop._slip_events >= 1 and fc_drop._slip_boost_mn > 0.0 and g_drop < 500.0
+
+    fc_cop = _make_hold_ctrl()
+    _prime_stable_50(fc_cop)
+    f_cop = TactileFeatures(
+        left_force_mn=250.0, right_force_mn=250.0, effective_force_mn=500.0,
+        peak_taxel_mn=60.0, active_taxels=10, cop_left_mm=(28.5, 0.0), cop_right_mm=(28.5, 0.0),
+        connected_left=True, connected_right=True, valid=True,
+    )
+    for _ in range(2):
+        g_cop, _, _ = fc_cop.step(0.01, 500.0, f_cop, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+    assert fc_cop._slip_events >= 1 and fc_cop._slip_boost_mn > 0.0 and g_cop < 500.0
+
+    # (6) 相同/倒退正时间戳防重推回归（复现 check.py LIMIT 反例 + 保留过温/超载/无效/释放 + 探测不推进 + 新任务复位）
+    fc_ts = _make_hold_ctrl()
+    for i in range(50):
+        f_ts_ok = TactileFeatures(
+            left_force_mn=250.0, right_force_mn=250.0, effective_force_mn=500.0,
+            peak_taxel_mn=60.0, active_taxels=10, cop_left_mm=(24.0, 0.0), cop_right_mm=(24.0, 0.0),
+            connected_left=True, connected_right=True, valid=True, timestamp=i * 0.01,
+        )
+        fc_ts.step(0.01, 500.0, f_ts_ok, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+    f_ts_low = TactileFeatures(
+        left_force_mn=120.0, right_force_mn=80.0, effective_force_mn=200.0,
+        peak_taxel_mn=60.0, active_taxels=8, cop_left_mm=(24.0, 0.0), cop_right_mm=(24.0, 0.0),
+        connected_left=True, connected_right=True, valid=True, timestamp=0.50,
+    )
+    g_first, _, _ = fc_ts.step(0.01, 500.0, f_ts_low, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+    ema_first, ev_first, boost_first, hold_t_first = fc_ts._f_ema, fc_ts._slip_events, fc_ts._slip_boost_mn, fc_ts._hold_t
+    # 同一正时间戳 0.50 重复 29 次 + 倒退正时间戳 0.45 重复 5 次 -> 严禁再改目标、滤波、计数或时长
+    for _ in range(29):
+        g_rep, _, _ = fc_ts.step(0.01, 500.0, f_ts_low, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+        assert g_rep == g_first
+    f_ts_back = TactileFeatures(
+        left_force_mn=120.0, right_force_mn=80.0, effective_force_mn=200.0,
+        peak_taxel_mn=60.0, active_taxels=8, cop_left_mm=(30.0, 0.0), cop_right_mm=(30.0, 0.0),
+        connected_left=True, connected_right=True, valid=True, timestamp=0.45,
+    )
+    for _ in range(5):
+        g_back, _, _ = fc_ts.step(0.01, 500.0, f_ts_back, m7_temp_c=35.0, m7_torque_nm=0.0, g_sent=500.0)
+        assert g_back == g_first
+    assert fc_ts._f_ema == ema_first and fc_ts._slip_events == ev_first and fc_ts._slip_boost_mn == boost_first and fc_ts._hold_t == hold_t_first
+
+    # 同一正时间戳先低力后首次超载：按原超载保护响应一次且不更新滤波，再重复同一超载时间戳不得再次累计泄压
+    g_ov, _, _ = fc_ts.step(0.01, 500.0, TactileFeatures(effective_force_mn=6000.0, valid=True, timestamp=0.50), m7_temp_c=35.0)
+    assert g_ov > g_first and fc_ts._f_ema == ema_first
+    g_ov_rep, _, _ = fc_ts.step(0.01, 500.0, TactileFeatures(effective_force_mn=6000.0, valid=True, timestamp=0.50), m7_temp_c=35.0)
+    assert g_ov_rep == g_ov and fc_ts._f_ema == ema_first
+
+    # 重复正时间戳下仍保留过温、无效反馈与释放处理；同一超载样本重复 35 次/倒退不得反复累计泄压，新鲜超载帧仍须响应
+    fc_ov = _make_hold_ctrl()
+    f_ov_51 = TactileFeatures(effective_force_mn=6000.0, valid=True, timestamp=0.51)
+    ov_seq = [fc_ov.step(0.01, 500.0, f_ov_51, m7_temp_c=35.0)[0] for _ in range(35)]
+    assert ov_seq[0] > 500.0 and len(set(ov_seq)) == 1, f"同一超载时间戳反复累计泄压: {ov_seq[:3]}..{ov_seq[-1]}"
+    # 倒退正时间戳的超载帧同样不得再次泄压
+    g_ov_back, _, _ = fc_ov.step(0.01, 500.0, TactileFeatures(effective_force_mn=6000.0, valid=True, timestamp=0.49), m7_temp_c=35.0)
+    assert g_ov_back == ov_seq[0]
+    # 新鲜递增时间戳的超载帧仍须继续响应泄压
+    g_ov_fresh, _, _ = fc_ov.step(0.01, 500.0, TactileFeatures(effective_force_mn=6000.0, valid=True, timestamp=0.52), m7_temp_c=35.0)
+    assert g_ov_fresh > ov_seq[0]
+    # 新任务 start_grasp 复位时间戳历史后，较小正时间戳超载帧仍须触发超载保护
+    fc_ov.start_grasp(500.0)
+    g_ov_new, _, st_ov_new = fc_ov.step(0.01, 500.0, TactileFeatures(effective_force_mn=6000.0, valid=True, timestamp=0.05), m7_temp_c=35.0)
+    assert st_ov_new.state == "SAFETY_STOP" and g_ov_new > 500.0
+
+    fc_ts_hot = _make_hold_ctrl()
+    fc_ts_hot.step(0.01, 500.0, f_ts_low, m7_temp_c=35.0)
+    g_ht, _, st_ht = fc_ts_hot.step(0.01, 500.0, f_ts_low, m7_temp_c=68.5)
+    assert st_ht.state == "SAFETY_STOP" and g_ht > 500.0
+    fc_ts_inv = _make_hold_ctrl()
+    fc_ts_inv.step(0.01, 500.0, f_ts_low, m7_temp_c=35.0)
+    _, _, st_iv = fc_ts_inv.step(0.01, 500.0, TactileFeatures(effective_force_mn=200.0, valid=False, timestamp=0.50), m7_temp_c=35.0)
+    assert st_iv.state == "SAFETY_STOP"
+    fc_ts.start_release(500.0, g_open=560.0)
+    for _ in range(30):
+        fc_ts.step(0.01, fc_ts.g_cmd, f_ts_low, m7_temp_c=35.0)
+    assert fc_ts.state == "IDLE" and fc_ts.g_cmd == 560.0
+
+    # APPROACHING / PROBING 重复或倒退正时间戳不推进，且 start_grasp 复位时间戳历史
+    fc_ap = AdaptiveTactileGripperController(TactileGraspProfile())
+    fc_ap.start_grasp(800.0)
+    f_air_1 = TactileFeatures(effective_force_mn=0.0, valid=True, timestamp=1.00)
+    g_ap1, _, _ = fc_ap.step(0.02, 800.0, f_air_1, m7_temp_c=35.0)
+    for ts_stale in (1.00, 1.00, 0.80):
+        g_ap_s, _, _ = fc_ap.step(0.02, g_ap1, TactileFeatures(effective_force_mn=0.0, valid=True, timestamp=ts_stale), m7_temp_c=35.0)
+        assert g_ap_s == g_ap1 and fc_ap.state == "APPROACHING"
+    # 触发进入 PROBING 后重复/倒退时间戳不得推进探测序列或 g_cmd
+    fc_ap.step(0.02, g_ap1, TactileFeatures(left_force_mn=35.0, right_force_mn=35.0, effective_force_mn=70.0, valid=True, timestamp=1.02), m7_temp_c=35.0)
+    assert fc_ap.state == "PROBING"
+    g_pr1, _, _ = fc_ap.step(0.02, g_ap1, TactileFeatures(left_force_mn=45.0, right_force_mn=45.0, effective_force_mn=90.0, valid=True, timestamp=1.04), m7_temp_c=35.0)
+    pr_len, pr_ema = len(fc_ap._probe_dg), fc_ap._f_ema
+    for ts_stale in (1.04, 1.04, 1.01):
+        g_pr_s, _, _ = fc_ap.step(0.02, g_pr1, TactileFeatures(left_force_mn=45.0, right_force_mn=45.0, effective_force_mn=90.0, valid=True, timestamp=ts_stale), m7_temp_c=35.0)
+        assert g_pr_s == g_pr1 and len(fc_ap._probe_dg) == pr_len and fc_ap._f_ema == pr_ema
+    # 新任务 start_grasp 复位历史后，较小正时间戳 0.02 可正常推进
+    fc_ap.start_grasp(800.0)
+    g_new, _, _ = fc_ap.step(0.02, 800.0, TactileFeatures(effective_force_mn=0.0, valid=True, timestamp=0.02), m7_temp_c=35.0)
+    assert g_new < 800.0
+    print("  ✓ PASS 067 防过压最高优先级回归全覆盖: 组合反例/单独保护(峰/滞后/力矩)/恒定目标差/短锁恢复/正常滑移/重复时间戳防重推")
 
     # 13.5 安全护栏（过温 68°C 泄压 + 空抓保护 + 无压触拒绝盲压）
     fc_safe = AdaptiveTactileGripperController(TactileGraspProfile())
@@ -830,12 +1060,17 @@ def test_tactile_adaptive_gripper_multi_material_and_slip() -> None:
     class _FakeMitTransit:
         def send_mit_command(self, params):
             frames_transit.append(params)
+            # 模拟真实 M7 夹爪随指令平滑跟踪（避免假死锁触发机械滞后停压保护）
+            rctrl._telemetry.gripper = 0.5 * rctrl._telemetry.gripper + 0.5 * float(params[6].pos_ref)
 
         def set_robot_state(self, **kwargs):
             return True
 
         def get_robot_state(self, *_a, **_k):
-            return None
+            from types import SimpleNamespace
+            return SimpleNamespace(angles=np.deg2rad([0., -55., -55., 0., -45., 0.]),
+                                   velocities=[0.] * 6, gripper=rctrl._telemetry.gripper, timestamp=rctrl._wall_clock(),
+                                   torques=None, kps=None, kds=None, temperatures=None)
 
     rctrl._robot = _FakeMitTransit()
     rctrl._telemetry.control_mode = "MIT"

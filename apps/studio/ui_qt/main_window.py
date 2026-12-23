@@ -88,6 +88,8 @@ from studio.calibration.workspace_manager import (
     transform_points,
 )
 from studio.core.safety_guard import SafetyGuard
+from robot_core.safety_guard import finite_vector
+from robot_core.safety_config import finite_number
 from studio.core.trajectory_planner import VALID_MODES, TrajectoryPlanner
 from studio.drivers.real_robot_worker import RealRobotController
 from studio.drivers.realsense_d405 import (
@@ -189,6 +191,8 @@ class AliciaStudioV4Window(QMainWindow):
         # MuJoCo 仿真 & 数字孪生进程
         ctx = mp.get_context("spawn")
         self.cmd_q: mp.Queue = ctx.Queue(maxsize=48)
+        self._pending_sim_workspace = None
+        self._latest_sim_workspace = None
         self.state_q: mp.Queue = ctx.Queue(maxsize=2)
         self.d405_qpos_q: mp.Queue = ctx.Queue(maxsize=2)
         self.d405_img_q: mp.Queue = ctx.Queue(maxsize=2)
@@ -234,6 +238,12 @@ class AliciaStudioV4Window(QMainWindow):
         self._sim_replay_t0 = 0.0
 
         self._sim_started = False
+        self._real_workspace_fault = ""
+        self._pending_real_workspace = None
+        self._workspace_fault = ""
+        self._pending_workspace_op: Optional[Dict[str, Any]] = None
+        self._selected_workspace_id = ""
+        self._active_workspace_id = ""
         self._last_banner_level = ""
         self._last_banner_text = ""
         self._last_real_d405_ts = -1.0
@@ -301,8 +311,16 @@ class AliciaStudioV4Window(QMainWindow):
         ws_menu = QMenu(self)
         self.act_ws_box = ws_menu.addAction("🖍 在腕部画面拖框划定")
         self.act_ws_auto = ws_menu.addAction("✨ 自动识别当前视野工作面")
+        self.act_ws_retry = ws_menu.addAction("↻ 重试待生效工作区")
+        self.act_ws_retry.setEnabled(False)
         self.define_ws_btn.setMenu(ws_menu)
         top_lay.addWidget(self.define_ws_btn)
+
+        self.retry_ws_btn = QPushButton("↻ 重试工作区")
+        self.retry_ws_btn.setObjectName("warnBtn")
+        self.retry_ws_btn.setVisible(False)
+        self.retry_ws_btn.setEnabled(False)
+        top_lay.addWidget(self.retry_ws_btn)
 
         self.conn_mode_cb = QComboBox()
         self.conn_mode_cb.addItems(["MuJoCo 仿真", "真机 SDK"])
@@ -675,6 +693,8 @@ class AliciaStudioV4Window(QMainWindow):
         self.top_ws_combo.currentIndexChanged.connect(self._on_top_ws_changed)
         self.act_ws_box.triggered.connect(lambda: self._set_roi_mode(True))
         self.act_ws_auto.triggered.connect(self._on_auto_detect_current_view_workspace)
+        self.act_ws_retry.triggered.connect(self._on_retry_pending_workspace)
+        self.retry_ws_btn.clicked.connect(self._on_retry_pending_workspace)
         self.cancel_roi_btn.clicked.connect(lambda: self._set_roi_mode(False))
         self.connect_btn.clicked.connect(self._on_switch_connection)
         self.adv_btn.clicked.connect(self._on_open_advanced_dialog)
@@ -901,15 +921,15 @@ class AliciaStudioV4Window(QMainWindow):
                 self.safety.soft_max_deg[joint_idx],
             )
         )
-        self._dispatch_joint_or_gripper(joints_deg=base_q, sync_plan=False)
-        self.statusBar().showMessage(f"⌨ 步进 J{joint_idx+1} {sign*step_deg:+.1f}° → {base_q[joint_idx]:+.1f}°")
+        if self._dispatch_joint_or_gripper(joints_deg=base_q, sync_plan=False):
+            self.statusBar().showMessage(f"⌨ 步进 J{joint_idx+1} {sign*step_deg:+.1f}° → {base_q[joint_idx]:+.1f}°")
 
     def _jog_gripper(self, delta: float) -> None:
         if not self.is_enabled:
             return
         g_new = float(np.clip(self.latest_gripper + delta, 0.0, 1000.0))
-        self._dispatch_joint_or_gripper(joints_deg=None, gripper=g_new, sync_plan=False)
-        self.statusBar().showMessage(f"⌨ 夹爪微调 → {g_new:.0f}")
+        if self._dispatch_joint_or_gripper(joints_deg=None, gripper=g_new, sync_plan=False):
+            self.statusBar().showMessage(f"⌨ 夹爪微调 → {g_new:.0f}")
 
     def _jog_cartesian_xyz(self, dx: float, dy: float, dz: float) -> None:
         if not self.is_enabled:
@@ -941,20 +961,36 @@ class AliciaStudioV4Window(QMainWindow):
             )
             self._d405_sim_proc.start()
 
-    def _send_sim_cmd(self, payload: Dict[str, Any]) -> None:
+    def _send_sim_cmd(self, payload: Dict[str, Any]) -> bool:
         if self._closing:
-            return
+            return False
+        kind = payload.get("type")
+        if kind == "set_active_workspace":
+            self._pending_sim_workspace = dict(payload)
+            self._latest_sim_workspace = self._pending_sim_workspace
+        elif getattr(self, "_pending_sim_workspace", None) is not None and kind in (
+                "set_state", "set_ik_xyz", "adaptive_grasp_start", "adaptive_grasp_release", "mocap_ik"):
+            return False
         try:
             self.cmd_q.put_nowait(payload)
         except queue.Full:
+            # Never evict a workspace update for a later slider/camera command.
+            # Only the existing emergency-stop path can displace an older item.
+            if kind != "estop":
+                return False
             try:
-                self.cmd_q.get_nowait()
+                dropped = self.cmd_q.get_nowait()
+                if dropped.get("type") == "set_active_workspace":
+                    self._pending_sim_workspace = getattr(self, "_latest_sim_workspace", None) or dropped
             except queue.Empty:
                 pass
             try:
                 self.cmd_q.put_nowait(payload)
             except queue.Full:
-                pass
+                return False
+        if kind == "set_active_workspace":
+            self._pending_sim_workspace = None
+        return True
 
     def _ensure_sim_started(self) -> None:
         """按需启动 MuJoCo 物理仿真与虚拟 D405 渲染进程（停在主页时 0% 占空）。"""
@@ -1119,8 +1155,8 @@ class AliciaStudioV4Window(QMainWindow):
                 self.safety.soft_max_deg[joint_idx],
             )
         )
-        self._dispatch_joint_or_gripper(joints_deg=base_q, sync_plan=False)
-        self.statusBar().showMessage(f"📚 教程联动微调 J{joint_idx+1} {delta_deg:+.1f}° → {base_q[joint_idx]:+.1f}°")
+        if self._dispatch_joint_or_gripper(joints_deg=base_q, sync_plan=False):
+            self.statusBar().showMessage(f"📚 教程联动微调 J{joint_idx+1} {delta_deg:+.1f}° → {base_q[joint_idx]:+.1f}°")
 
     def _on_lesson_preset_pose(self, key: str) -> None:
         if key == "overhead":
@@ -1176,6 +1212,8 @@ class AliciaStudioV4Window(QMainWindow):
     def _on_poll_tick(self) -> None:
         if self._closing:
             return
+        if self._pending_sim_workspace is not None:
+            self._send_sim_cmd(self._pending_sim_workspace)
 
         cur_page = self.page_stack.currentIndex()
         # 主页空闲态且未启动仿真/真机时零开销直接返回
@@ -1194,6 +1232,7 @@ class AliciaStudioV4Window(QMainWindow):
                     self.close()
                     return
                 self.latest_angles_deg = latest_st["angles_deg"]
+                self.latest_target_deg = list(latest_st.get("target_angles_deg", self.latest_angles_deg))
                 self.latest_gripper = latest_st["gripper"]
                 self.latest_tool_pos = latest_st["tool_pos"]
                 self.latest_grasp_pos = latest_st["grasp_pos"]
@@ -1344,8 +1383,10 @@ class AliciaStudioV4Window(QMainWindow):
             if cur_page == PAGE_WORKBENCH:
                 snap = self.tactile_worker.get_snapshot()
                 self.tactile_widget.set_connection_state(snap.connected_left or snap.connected_right, snap.status_msg)
-                if snap.source == "real":
-                    self.tactile_widget.update_from_real_60pt(snap.left_60_mn, snap.right_60_mn)
+                self.tactile_widget.update_from_real_60pt(
+                    snap.left_60_mn if snap.connected_left else None,
+                    snap.right_60_mn if snap.connected_right else None,
+                )
 
     def _project_active_ws_to_sim_cam(self, meta: Dict[str, Any]) -> Optional[Tuple[np.ndarray, str]]:
         try:
@@ -1594,6 +1635,18 @@ class AliciaStudioV4Window(QMainWindow):
         g_val = float(self.grip_slider.value())
         # 注意：joints_deg=None -> 真机底层会自动携带锁存目标角与重力前馈，绝不向 -Z 下坠！
         self._dispatch_joint_or_gripper(joints_deg=None, gripper=g_val, sync_plan=False)
+    def _real_start(self):
+        """Bound the host poll age. Never use a cached UI target as the start."""
+        try:
+            tel = self.real_ctrl.get_telemetry()
+            stamp = finite_number(tel.timestamp, "timestamp")
+            if not tel.connected or stamp <= 0 or not 0 <= time.perf_counter() - stamp <= 0.1:
+                raise ValueError("stale feedback")
+            return np.deg2rad(finite_vector(tel.angles_deg, 6, "angles_deg")), stamp
+        except (ValueError, TypeError, AttributeError, OverflowError, RuntimeError, OSError):
+            self._override_safety_banner("danger", "缺少有效的新鲜关节反馈", 3.0)
+            return None
+
 
     def _dispatch_joint_or_gripper(
         self,
@@ -1604,39 +1657,54 @@ class AliciaStudioV4Window(QMainWindow):
     ) -> bool:
         if not self.is_enabled:
             return False
-        if joints_deg is not None:
-            self.latest_target_deg = list(joints_deg)
-
-        if self.is_real_mode and self.real_ctrl.is_connected:
+        try:
+            if gripper is not None:
+                gripper = finite_number(gripper, "gripper")
+            if joints_deg is not None:
+                joints_deg = finite_vector(joints_deg, 6, "joints_deg").tolist()
+        except (ValueError, TypeError, OverflowError):
+            return False
+        if self.is_real_mode:
+            if not self.real_ctrl.is_connected:
+                return False
+            ws_state = getattr(self.real_ctrl, "workspace_state", "ACTIVE")
+            ws_fault = getattr(self.real_ctrl, "workspace_fault", "")
+            ui_ws_fault = getattr(self, "_real_workspace_fault", "")
+            if (
+                (isinstance(ws_state, str) and ws_state in ("SWITCHING", "FAULT"))
+                or (isinstance(ws_fault, str) and ws_fault)
+                or (isinstance(ui_ws_fault, str) and ui_ws_fault)
+            ):
+                self._override_safety_banner(
+                    "danger",
+                    ws_fault or ui_ws_fault or "工作区切换中或故障阻断，禁止新运动",
+                    3.5,
+                )
+                return False
+            raw_ws_gen = getattr(self.real_ctrl, "workspace_gen", None)
+            ws_gen_kw = {"workspace_gen": raw_ws_gen} if type(raw_ws_gen) is int else {}
             spd = float(self.speed_slider.value())
             cb = (lambda ok: self.sig_real_traj_done.emit(ok)) if wait_real_done else None
             if joints_deg is not None:
-                # 内部静默安全预检
-                fk_rep = self.safety.check_fk_pose_safety(self._fk_model, self._fk_data, np.deg2rad(joints_deg))
-                if fk_rep.blocked:
-                    self._override_safety_banner("danger", fk_rep.summary_text, 3.0)
+                start = self._real_start()
+                if start is None:
                     return False
-                # 通道 A：直接交由电机固件 1 kHz 线性插值平滑送达（无卡顿）
-                self.real_ctrl.send_joint_target(
-                    joints_deg=fk_rep.clamped_joints_deg or joints_deg,
-                    gripper=gripper,
-                    speed=spd,
-                    wait_done=wait_real_done,
-                    on_done=cb,
-                )
-            else:
-                # 仅调夹爪：目标角锁存 + 重力前馈，零下坠
-                self.real_ctrl.send_joint_target(
-                    joints_deg=None,
-                    gripper=gripper,
-                    speed=spd,
-                    wait_done=wait_real_done,
-                    on_done=cb,
-                )
-        else:
-            self._send_sim_cmd(
-                {"type": "set_state", "joints_deg": joints_deg, "gripper": gripper, "sync_plan": sync_plan}
-            )
+                # Require synchronous MoveJ preflight even for slider requests.
+                plan = self._real_planner.plan_joint_sync(start[0], np.deg2rad(joints_deg))
+                if not plan.ok or not 0 <= time.perf_counter() - start[1] <= 0.1:
+                    self._override_safety_banner("danger", plan.reason or "起点反馈已过期", 3.0)
+                    return False
+                joints_deg = np.rad2deg(plan.q_path_rad[-1]).tolist()
+            # Keep firmware MoveJ. Do not introduce a new stream_path entry.
+            if not self.real_ctrl.send_joint_target(
+                    joints_deg=joints_deg, gripper=gripper, speed=spd,
+                    wait_done=wait_real_done, on_done=cb, **ws_gen_kw):
+                return False
+            if joints_deg is not None:
+                self.latest_target_deg = list(joints_deg)
+        elif not self._send_sim_cmd(
+                {"type": "set_state", "joints_deg": joints_deg, "gripper": gripper, "sync_plan": sync_plan}):
+            return False
 
         kp7, kd7 = self.adv_dialog.read_mit_gains()
         self.adv_dialog.code_edit.setPlainText(
@@ -1656,15 +1724,44 @@ class AliciaStudioV4Window(QMainWindow):
         if not self.is_enabled:
             return False
 
+        try:
+            if gripper is not None:
+                gripper = finite_number(gripper, "gripper")
+            xyz = finite_vector(xyz, 3, "xyz").tolist()
+            if not isinstance(mode, str) or mode not in VALID_MODES or finite_number(arch_h, "arch_h") <= 0:
+                return False
+        except (TypeError, ValueError):
+            return False
         # 内部静默安全围栏检查（不向用户暴露多余选项）
         c_rep = self.safety.check_cartesian_target(xyz)
         if c_rep.blocked:
             self._override_safety_banner("danger", c_rep.summary_text, 3.5)
             return False
 
-        if self.is_real_mode and self.real_ctrl.is_connected:
+        if self.is_real_mode:
+            if not self.real_ctrl.is_connected:
+                return False
+            ws_state = getattr(self.real_ctrl, "workspace_state", "ACTIVE")
+            ws_fault = getattr(self.real_ctrl, "workspace_fault", "")
+            ui_ws_fault = getattr(self, "_real_workspace_fault", "")
+            if (
+                (isinstance(ws_state, str) and ws_state in ("SWITCHING", "FAULT"))
+                or (isinstance(ws_fault, str) and ws_fault)
+                or (isinstance(ui_ws_fault, str) and ui_ws_fault)
+            ):
+                self._override_safety_banner(
+                    "danger",
+                    ws_fault or ui_ws_fault or "工作区切换中或故障阻断，禁止新运动",
+                    3.5,
+                )
+                return False
+            raw_ws_gen = getattr(self.real_ctrl, "workspace_gen", None)
+            ws_gen_kw = {"workspace_gen": raw_ws_gen} if type(raw_ws_gen) is int else {}
+            start = self._real_start()
+            if start is None:
+                return False
             res = self._real_planner.plan_cartesian(
-                q_start_rad=np.deg2rad(self.latest_angles_deg),
+                q_start_rad=start[0],
                 target_xyz=xyz,
                 mode=mode,
                 arch_clearance_m=arch_h,
@@ -1674,24 +1771,30 @@ class AliciaStudioV4Window(QMainWindow):
                 self._override_safety_banner("danger", res.reason, 3.5)
                 return False
             q_path_deg = [np.rad2deg(q).tolist() for q in res.q_path_rad]
-            self.latest_target_deg = list(q_path_deg[-1])
+            if not 0 <= time.perf_counter() - start[1] <= 0.1:
+                self._override_safety_banner("danger", "起点反馈已过期", 3.0)
+                return False
             cb = (lambda ok: self.sig_real_traj_done.emit(ok)) if wait_real_done else None
             if mode == "MoveJ":
                 # MoveJ 直接走通道 A 固件 1 kHz 线性插值
-                self.real_ctrl.send_joint_target(
-                    joints_deg=q_path_deg[-1], gripper=gripper, speed=float(self.speed_slider.value()), wait_done=wait_real_done, on_done=cb
+                accepted = self.real_ctrl.send_joint_target(
+                    joints_deg=q_path_deg[-1], gripper=gripper, speed=float(self.speed_slider.value()),
+                    wait_done=wait_real_done, on_done=cb, **ws_gen_kw,
                 )
             else:
                 # MoveL / Arch 走通道 B 100 Hz 无阻塞纯 MIT 流控（含速度/重力前馈）
-                self.real_ctrl.stream_joint_path(
-                    q_path_deg, gripper_end=gripper, speed=float(self.speed_slider.value()), on_done=cb
+                accepted = self.real_ctrl.stream_joint_path(
+                    q_path_deg, gripper_end=gripper, speed=float(self.speed_slider.value()),
+                    on_done=cb, **ws_gen_kw,
                 )
+            if not accepted:
+                return False
+            self.latest_target_deg = list(q_path_deg[-1])
             return True
 
-        self._send_sim_cmd(
+        return self._send_sim_cmd(
             {"type": "set_ik_xyz", "xyz": xyz, "mode": mode, "arch_clearance": arch_h, "gripper": gripper}
         )
-        return True
 
     def _on_go_home(self) -> None:
         self._dispatch_joint_or_gripper(joints_deg=[0.0] * 6, gripper=1000.0, sync_plan=True)
@@ -1862,9 +1965,13 @@ class AliciaStudioV4Window(QMainWindow):
         if zone is None:
             QMessageBox.warning(self, "划定失败", msg)
             return
-        self.ws_mgr.add_or_update(zone, activate=True, save_yaml=True)
-        self._refresh_workspace_ui(apply_active=True)
-        self.statusBar().showMessage(msg)
+        self._commit_workspace_mutation(
+            op_type="add_and_activate",
+            target_zone=zone,
+            zones_to_add=[zone],
+            success_msg=msg,
+            failure_prefix="框选工作区未生效",
+        )
 
     def _on_auto_detect_current_view_workspace(self) -> None:
         """极简一键自动识别当前腕部视野中的安全工作面并激活！"""
@@ -1881,11 +1988,13 @@ class AliciaStudioV4Window(QMainWindow):
         if not found:
             QMessageBox.information(self, "未识别到有效工作面", "当前视野内未拟合到有效工作平面，请调整机械臂俯视桌面或改用「拖框划定」。")
             return
-        for z in found:
-            self.ws_mgr.add_or_update(z, activate=False, save_yaml=False)
-        self.ws_mgr.set_active(found[0].zone_id, save_yaml=True)
-        self._refresh_workspace_ui(apply_active=True)
-        self.statusBar().showMessage(f"✓ 已自动识别并激活安全工作区 [{found[0].label}]（共发现 {len(found)} 个区）")
+        self._commit_workspace_mutation(
+            op_type="batch_add_and_activate",
+            target_zone=found[0],
+            zones_to_add=list(found),
+            success_msg=f"✓ 已自动识别并激活安全工作区 [{found[0].label}]（共发现 {len(found)} 个区）",
+            failure_prefix="自动识别工作区未生效",
+        )
 
     def _on_multi_pose_scan_workspaces(self) -> None:
         if not (self.is_real_mode and self.real_ctrl.is_connected):
@@ -1924,12 +2033,25 @@ class AliciaStudioV4Window(QMainWindow):
         self.real_ctrl.run_custom_task(_task)
 
     def _handle_scan_done(self, found: List[WorkspaceZone], summary: str) -> None:
-        if found:
-            for z in found:
-                self.ws_mgr.add_or_update(z, activate=False, save_yaml=False)
-            self.ws_mgr.set_active(found[0].zone_id, save_yaml=True)
-            self._refresh_workspace_ui(apply_active=True)
-        QMessageBox.information(self, "工作区巡检结果", summary)
+        if not found:
+            QMessageBox.information(self, "工作区巡检结果", summary)
+            return
+        ok = self._commit_workspace_mutation(
+            op_type="batch_add_and_activate",
+            target_zone=found[0],
+            zones_to_add=list(found),
+            success_msg=summary,
+            failure_prefix="巡检工作区未生效",
+        )
+        if ok:
+            QMessageBox.information(self, "工作区巡检结果", summary)
+        else:
+            fault = self._current_workspace_fault() or "工作区应用或持久化失败"
+            QMessageBox.warning(
+                self,
+                "工作区巡检未生效",
+                f"巡检发现 {len(found)} 个工作区，但激活或保存失败，已保持旧工作区配置（可修正后重试）：\n{fault}",
+            )
 
     def _refresh_workspace_ui(self, apply_active: bool = False) -> None:
         zones = list(self.ws_mgr.zones.values())
@@ -1959,11 +2081,362 @@ class AliciaStudioV4Window(QMainWindow):
         if apply_active:
             self._apply_active_workspace_to_all(self.ws_mgr.get_active())
 
-    def _apply_active_workspace_to_all(self, z: WorkspaceZone) -> None:
-        self.safety.apply_workspace_bounds(
-            z.zone_id, z.label, z.x_min, z.x_max, z.y_min, z.y_max, z.z_table_m, z.z_clearance_m
+    def _is_real_connected(self) -> bool:
+        return bool(getattr(self, "is_real_mode", False)) and bool(
+            getattr(getattr(self, "real_ctrl", None), "is_connected", False)
         )
-        self._send_sim_cmd(
+
+    def _current_workspace_fault(self) -> str:
+        real_fault = getattr(self, "_real_workspace_fault", "")
+        if isinstance(real_fault, str) and real_fault:
+            return real_fault
+        ws_fault = getattr(self, "_workspace_fault", "")
+        if isinstance(ws_fault, str) and ws_fault:
+            return ws_fault
+        return ""
+
+    def _show_status_message(self, message: str) -> None:
+        try:
+            sb = self.statusBar()
+            if sb is not None:
+                sb.showMessage(message)
+        except Exception:
+            pass
+
+    def _update_workspace_retry_ui(self) -> None:
+        has_pending = (
+            getattr(self, "_pending_workspace_op", None) is not None
+            or getattr(self, "_pending_real_workspace", None) is not None
+        )
+        fault = self._current_workspace_fault()
+        tip = fault or "重试上次未生效或未保存的工作区变更"
+        btn = getattr(self, "retry_ws_btn", None)
+        if btn is not None:
+            try:
+                btn.setVisible(has_pending)
+                btn.setEnabled(has_pending)
+                btn.setToolTip(tip)
+            except Exception:
+                pass
+        act = getattr(self, "act_ws_retry", None)
+        if act is not None:
+            try:
+                act.setEnabled(has_pending)
+                act.setToolTip(tip)
+            except Exception:
+                pass
+
+    def _clear_workspace_pending_and_fault(self) -> None:
+        self._pending_workspace_op = None
+        self._pending_real_workspace = None
+        self._real_workspace_fault = ""
+        self._workspace_fault = ""
+        self._update_workspace_retry_ui()
+
+    def _record_workspace_failure(
+        self,
+        pending_op: Dict[str, Any],
+        fault_msg: str,
+        *,
+        set_real_pending: bool = True,
+        show_banner: bool = False,
+    ) -> None:
+        msg = str(fault_msg or "工作区应用或持久化失败")
+        self._pending_workspace_op = dict(pending_op)
+        self._workspace_fault = msg
+        target_zone = pending_op.get("target_zone")
+        if set_real_pending and self._is_real_connected():
+            self._real_workspace_fault = msg
+            if target_zone is not None:
+                self._pending_real_workspace = target_zone
+        if show_banner:
+            self._override_safety_banner("danger", msg, 5.0)
+        failure_prefix = str(pending_op.get("failure_prefix", "") or "工作区变更未生效")
+        self._show_status_message(f"⚠ {failure_prefix}：{msg}")
+        self._update_workspace_retry_ui()
+
+    def _persist_workspace_op(self, op: Dict[str, Any]) -> None:
+        op_type = str(op.get("op_type", ""))
+        target_zone: Optional[WorkspaceZone] = op.get("target_zone")
+        if op_type == "add_and_activate":
+            if target_zone is None:
+                raise ValueError("Missing target workspace zone")
+            global_table_z_m = op.get("global_table_z_m")
+            if global_table_z_m is not None:
+                self.ws_mgr.add_or_update(
+                    target_zone,
+                    activate=True,
+                    save_yaml=True,
+                    global_table_z_m=global_table_z_m,
+                )
+            else:
+                self.ws_mgr.add_or_update(target_zone, activate=True, save_yaml=True)
+        elif op_type == "batch_add_and_activate":
+            zones_to_add = list(op.get("zones_to_add") or [])
+            if not zones_to_add or target_zone is None:
+                raise ValueError("Missing workspace zones for batch activation")
+            if hasattr(self.ws_mgr, "add_or_update_many"):
+                self.ws_mgr.add_or_update_many(
+                    zones_to_add,
+                    active_zone_id=target_zone.zone_id,
+                    save_yaml=True,
+                )
+            else:
+                old_zones = dict(self.ws_mgr.zones)
+                old_active = self.ws_mgr.active_zone_id
+                try:
+                    for z in zones_to_add:
+                        self.ws_mgr.add_or_update(z, activate=False, save_yaml=False)
+                    self.ws_mgr.set_active(target_zone.zone_id, save_yaml=True)
+                except Exception:
+                    self.ws_mgr.zones = old_zones
+                    self.ws_mgr.active_zone_id = old_active
+                    raise
+        elif op_type == "activate":
+            if target_zone is None:
+                raise ValueError("Missing target workspace zone")
+            if target_zone.zone_id in self.ws_mgr.zones:
+                self.ws_mgr.set_active(target_zone.zone_id, save_yaml=True)
+            else:
+                self.ws_mgr.add_or_update(target_zone, activate=True, save_yaml=True)
+        elif op_type == "delete_active":
+            del_id = str(op.get("delete_zone_id", ""))
+            if not del_id or target_zone is None:
+                raise ValueError("Missing delete target workspace id")
+            if isinstance(self.ws_mgr, WorkspaceManager):
+                deleted = self.ws_mgr.delete(del_id, save_yaml=True, next_active_id=target_zone.zone_id)
+            else:
+                deleted = self.ws_mgr.delete(del_id, save_yaml=True)
+            if not deleted:
+                raise ValueError(f"Workspace delete rejected: {del_id}")
+        elif op_type == "delete_inactive":
+            del_id = str(op.get("delete_zone_id", ""))
+            if not del_id or not self.ws_mgr.delete(del_id, save_yaml=True):
+                raise ValueError(f"Workspace delete rejected: {del_id}")
+        else:
+            raise ValueError(f"Unsupported workspace operation: {op_type}")
+
+    def _commit_workspace_mutation(
+        self,
+        *,
+        op_type: str,
+        target_zone: WorkspaceZone,
+        zones_to_add: Optional[List[WorkspaceZone]] = None,
+        delete_zone_id: Optional[str] = None,
+        success_msg: str = "",
+        failure_prefix: str = "工作区变更未生效",
+        global_table_z_m: Optional[float] = None,
+    ) -> bool:
+        pending_op: Dict[str, Any] = {
+            "op_type": op_type,
+            "target_zone": WorkspaceManager._clone_zone(target_zone),
+            "zones_to_add": [WorkspaceManager._clone_zone(z) for z in (zones_to_add or [])],
+            "delete_zone_id": delete_zone_id,
+            "success_msg": success_msg,
+            "failure_prefix": failure_prefix,
+            "global_table_z_m": global_table_z_m,
+            "needs_apply": op_type != "delete_inactive",
+        }
+        return self._execute_workspace_op(pending_op, is_retry=False)
+
+    def _execute_workspace_op(self, pending_op: Dict[str, Any], *, is_retry: bool) -> bool:
+        op = dict(pending_op)
+        op_type = str(op.get("op_type", ""))
+        target_zone: Optional[WorkspaceZone] = op.get("target_zone")
+        del_id = op.get("delete_zone_id")
+
+        if op_type in ("delete_active", "delete_inactive"):
+            can_del = (
+                self.ws_mgr.can_delete(str(del_id))
+                if hasattr(self.ws_mgr, "can_delete")
+                else (str(del_id) in self.ws_mgr.zones and len(self.ws_mgr.zones) > 1)
+            )
+            if not del_id or not can_del:
+                self._record_workspace_failure(
+                    op,
+                    f"目标工作区 [{del_id}] 不可删除（不存在或仅剩最后一个工作区）",
+                    set_real_pending=(op_type != "delete_inactive"),
+                    show_banner=True,
+                )
+                return False
+
+        raw_global_z = op.get("global_table_z_m")
+        parsed_global_z: Optional[float] = None
+        if raw_global_z is not None:
+            try:
+                parsed_global_z = finite_number(raw_global_z, "global_table_z_m")
+            except (TypeError, ValueError, OverflowError) as exc:
+                self._record_workspace_failure(
+                    op,
+                    f"全局桌高参数无效，未应用：{exc}",
+                    set_real_pending=(op_type != "delete_inactive"),
+                    show_banner=True,
+                )
+                return False
+
+        if op_type != "delete_inactive":
+            if target_zone is None:
+                self._record_workspace_failure(op, "缺少待应用的目标工作区", show_banner=True)
+                return False
+            prev_real_fault = getattr(self, "_real_workspace_fault", "")
+            prev_ws_fault = getattr(self, "_workspace_fault", "")
+            self._real_workspace_fault = ""
+            self._workspace_fault = ""
+            applied = bool(self._apply_active_workspace_to_all(target_zone))
+            if not applied:
+                op["needs_apply"] = True
+                apply_fault = (
+                    getattr(self, "_real_workspace_fault", "")
+                    or getattr(self, "_workspace_fault", "")
+                )
+                fault_msg = (
+                    apply_fault
+                    or (
+                        getattr(self.real_ctrl, "workspace_fault", "")
+                        if self._is_real_connected()
+                        else ""
+                    )
+                    or prev_real_fault
+                    or prev_ws_fault
+                    or "工作区应用被阻断，已保持旧配置"
+                )
+                self._record_workspace_failure(
+                    op,
+                    fault_msg,
+                    set_real_pending=True,
+                    show_banner=not bool(apply_fault),
+                )
+                return False
+            op["needs_apply"] = False
+
+        effective_global_z: Optional[float] = parsed_global_z
+        if effective_global_z is not None:
+            cur_global_z = getattr(self.safety, "global_table_z_m", None)
+            if cur_global_z is not None:
+                try:
+                    effective_global_z = max(
+                        finite_number(cur_global_z, "global_table_z_m"),
+                        effective_global_z,
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    pass
+
+        persist_op = op
+        if effective_global_z is not None:
+            persist_op = dict(op)
+            persist_op["global_table_z_m"] = effective_global_z
+
+        try:
+            self._persist_workspace_op(persist_op)
+        except Exception as exc:
+            err_msg = f"工作区写盘失败，已保持旧管理器与旧磁盘配置，可重试：{exc}"
+            self._record_workspace_failure(
+                op,
+                err_msg,
+                set_real_pending=(op_type != "delete_inactive"),
+                show_banner=True,
+            )
+            return False
+
+        if effective_global_z is not None:
+            self.safety.global_table_z_m = effective_global_z
+
+        if op_type == "delete_inactive":
+            cur_pending = getattr(self, "_pending_workspace_op", None)
+            if isinstance(cur_pending, dict) and cur_pending.get("op_type") == "delete_inactive":
+                self._pending_workspace_op = None
+                self._workspace_fault = ""
+            self._update_workspace_retry_ui()
+        else:
+            self._clear_workspace_pending_and_fault()
+
+        self._refresh_workspace_ui(apply_active=False)
+
+        success_msg = str(op.get("success_msg", "") or "")
+        if is_retry:
+            if success_msg:
+                retry_msg = f"↻ 重试成功：{success_msg}"
+            elif target_zone is not None:
+                retry_msg = f"↻ 重试成功：已生效并保存工作区 [{target_zone.label}]"
+            else:
+                retry_msg = "↻ 工作区重试成功并已持久化"
+            self._show_status_message(retry_msg)
+            if op_type != "delete_inactive":
+                self._override_safety_banner("ok", retry_msg, 3.0)
+        elif success_msg:
+            self._show_status_message(success_msg)
+
+        return True
+
+    def retry_pending_workspace(self) -> bool:
+        """明确重试上次因切换阻断或写盘失败而挂起的工作区变更（不自动静默重试）。"""
+        pending_op = getattr(self, "_pending_workspace_op", None)
+        if pending_op is None:
+            pending_zone = getattr(self, "_pending_real_workspace", None)
+            if pending_zone is None:
+                self._show_status_message("当前没有待重试的工作区变更")
+                self._update_workspace_retry_ui()
+                return False
+            pending_op = {
+                "op_type": "activate",
+                "target_zone": WorkspaceManager._clone_zone(pending_zone),
+                "zones_to_add": [],
+                "delete_zone_id": None,
+                "success_msg": f"✓ 已切换工作区 [{pending_zone.label}]",
+                "failure_prefix": "重试工作区切换未生效",
+                "global_table_z_m": None,
+                "needs_apply": True,
+            }
+        else:
+            pending_op = dict(pending_op)
+            if pending_op.get("op_type") != "delete_inactive":
+                pending_op["needs_apply"] = True
+        return self._execute_workspace_op(pending_op, is_retry=True)
+
+    def _on_retry_pending_workspace(self) -> bool:
+        return self.retry_pending_workspace()
+
+    def _apply_active_workspace_to_all(self, z: WorkspaceZone) -> bool:
+        self._selected_workspace_id = str(z.zone_id)
+        if self._is_real_connected():
+            # 真机在线时必须经控制器统一执行取消、反馈校验、新约束核验与原子提交，禁止先直接改共享安全对象
+            res = self.real_ctrl.switch_workspace(
+                z.zone_id, z.label, z.x_min, z.x_max, z.y_min, z.y_max, z.z_table_m, z.z_clearance_m
+            )
+            if not res.ok:
+                self._real_workspace_fault = res.reason
+                self._workspace_fault = res.reason
+                self._pending_real_workspace = z
+                if res.bounds_committed:
+                    self._active_workspace_id = str(res.active_workspace.get("workspace_id", ""))
+                self._override_safety_banner("danger", f"真机工作区切换阻断 [{res.error_code}]: {res.reason}", 5.0)
+                return False
+            self._real_workspace_fault = ""
+            self._workspace_fault = ""
+            self._pending_real_workspace = None
+            self._active_workspace_id = str(res.active_workspace.get("workspace_id", z.zone_id))
+            if getattr(self, "_sim_started", False):
+                self._send_sim_cmd(
+                    {
+                        "type": "set_active_workspace",
+                        "zone_id": z.zone_id, "label": z.label,
+                        "x_min": z.x_min, "x_max": z.x_max,
+                        "y_min": z.y_min, "y_max": z.y_max,
+                        "z_table_m": z.z_table_m, "z_clearance_m": z.z_clearance_m,
+                    }
+                )
+            return True
+
+        try:
+            self.safety.apply_workspace_bounds(
+                z.zone_id, z.label, z.x_min, z.x_max, z.y_min, z.y_max, z.z_table_m, z.z_clearance_m
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            err_msg = f"工作区参数无效，未应用：{exc}"
+            self._workspace_fault = err_msg
+            self._override_safety_banner("danger", err_msg, 4.0)
+            return False
+        if not self._send_sim_cmd(
             {
                 "type": "set_active_workspace",
                 "zone_id": z.zone_id, "label": z.label,
@@ -1971,13 +2444,29 @@ class AliciaStudioV4Window(QMainWindow):
                 "y_min": z.y_min, "y_max": z.y_max,
                 "z_table_m": z.z_table_m, "z_clearance_m": z.z_clearance_m,
             }
-        )
+        ):
+            err_msg = "仿真工作区尚未入队，暂停接收新运动请求"
+            self._workspace_fault = err_msg
+            self._override_safety_banner("danger", err_msg, 3.0)
+            return False
+        self._workspace_fault = ""
+        self._active_workspace_id = str(z.zone_id)
+        return True
 
     def _on_top_ws_changed(self, idx: int) -> None:
         zid = self.top_ws_combo.itemData(idx)
-        if zid:
-            self.ws_mgr.set_active(str(zid), save_yaml=True)
-            self._refresh_workspace_ui(apply_active=True)
+        if not zid:
+            return
+        zid_str = str(zid)
+        z = self.ws_mgr.zones.get(zid_str)
+        if z is None:
+            return
+        self._commit_workspace_mutation(
+            op_type="activate",
+            target_zone=z,
+            success_msg=f"✓ 已切换工作区 [{z.label}]",
+            failure_prefix="切换工作区未生效",
+        )
 
     def _selected_adv_ws_id(self) -> Optional[str]:
         wt = self.adv_dialog.ws_table
@@ -1989,9 +2478,17 @@ class AliciaStudioV4Window(QMainWindow):
 
     def _on_activate_selected_ws(self) -> None:
         zid = self._selected_adv_ws_id()
-        if zid:
-            self.ws_mgr.set_active(zid, save_yaml=True)
-            self._refresh_workspace_ui(apply_active=True)
+        if not zid:
+            return
+        z = self.ws_mgr.zones.get(zid)
+        if z is None:
+            return
+        self._commit_workspace_mutation(
+            op_type="activate",
+            target_zone=z,
+            success_msg=f"✓ 已激活工作区 [{z.label}]",
+            failure_prefix="激活工作区未生效",
+        )
 
     def _on_goto_selected_ws_scan(self) -> None:
         zid = self._selected_adv_ws_id() or self.ws_mgr.active_zone_id
@@ -2001,8 +2498,38 @@ class AliciaStudioV4Window(QMainWindow):
 
     def _on_delete_selected_ws(self) -> None:
         zid = self._selected_adv_ws_id()
-        if zid and self.ws_mgr.delete(zid, save_yaml=True):
-            self._refresh_workspace_ui(apply_active=True)
+        if not zid:
+            return
+        can_del = (
+            self.ws_mgr.can_delete(zid)
+            if hasattr(self.ws_mgr, "can_delete")
+            else (zid in self.ws_mgr.zones and len(self.ws_mgr.zones) > 1)
+        )
+        if not can_del:
+            return
+        if zid == self.ws_mgr.active_zone_id:
+            next_zone = (
+                self.ws_mgr.preview_delete_next_active(zid)
+                if hasattr(self.ws_mgr, "preview_delete_next_active")
+                else next((z for k, z in self.ws_mgr.zones.items() if k != zid), None)
+            )
+            if next_zone is None:
+                return
+            self._commit_workspace_mutation(
+                op_type="delete_active",
+                target_zone=next_zone,
+                delete_zone_id=zid,
+                success_msg=f"✓ 已删除当前工作区 [{zid}] 并切换至 [{next_zone.label}]",
+                failure_prefix="删除当前工作区未生效",
+            )
+            return
+        self._commit_workspace_mutation(
+            op_type="delete_inactive",
+            target_zone=self.ws_mgr.get_active(),
+            delete_zone_id=zid,
+            success_msg=f"✓ 已删除工作区 [{zid}]",
+            failure_prefix="删除工作区未生效",
+        )
 
     # ==================================================================
     # 9. 高级弹窗回调：MIT 调参、自动校准、FK 核验、手眼标定、压触热插拔
@@ -2270,14 +2797,24 @@ class AliciaStudioV4Window(QMainWindow):
             QMessageBox.warning(self, "无深度帧", "请确保腕部 D405 在线且俯视桌面。")
             return
         self._current_T_base_cam_cv()
-        ok, tz_m, _, msg = fit_table_height_from_depth(depth_m, intr, self.latest_link6_T, self.T_link6_cam_cv, save_yaml=True)
+        ok, tz_m, _, msg = fit_table_height_from_depth(depth_m, intr, self.latest_link6_T, self.T_link6_cam_cv, save_yaml=False)
         self.adv_dialog.he_status_lbl.setText(msg)
         if ok:
-            self.safety.global_table_z_m = tz_m
+            try:
+                tz_val = finite_number(tz_m, "table_z_m")
+            except (TypeError, ValueError, OverflowError) as exc:
+                self._override_safety_banner("danger", f"拟合桌高无效，未应用：{exc}", 4.0)
+                return
             z = self.ws_mgr.get_active()
-            z.z_table_m = tz_m
-            self.ws_mgr.add_or_update(z, activate=True, save_yaml=True)
-            self._refresh_workspace_ui(apply_active=True)
+            cand = WorkspaceZone(**{**z.__dict__, "z_table_m": tz_val, "scan_joints_deg": list(z.scan_joints_deg)})
+            self._commit_workspace_mutation(
+                op_type="add_and_activate",
+                target_zone=cand,
+                zones_to_add=[cand],
+                success_msg=f"✓ 已应用并保存桌高 Z={tz_val:+.4f}m",
+                failure_prefix="拟合桌高未生效",
+                global_table_z_m=tz_val,
+            )
 
     def _on_apply_bracket_extrinsic(self) -> None:
         sbs = self.adv_dialog.he_sbs

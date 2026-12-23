@@ -21,6 +21,7 @@ import synriard
 import trimesh
 from matplotlib.path import Path as MplPath
 from scipy.interpolate import RBFInterpolator
+from robot_core.synria_mapping import expand_columns, pressure_values
 
 
 @dataclass
@@ -105,7 +106,7 @@ class AliciaMFingerTactileMapper:
 
         # 在真实指腹内部自适应布设 60 个触觉采样点（沿长度 10 列 × 沿宽度每列 6 点，贴合异形锥度！）
         u_cols = np.linspace(float(u_pad.min()) + 3.5, float(u_pad.max()) - 3.5, 10)
-        taxels_list = []
+        columns = []
         for uc in u_cols:
             sel = (u_pad >= uc - 2.5) & (u_pad <= uc + 2.5)
             if np.any(sel):
@@ -114,9 +115,8 @@ class AliciaMFingerTactileMapper:
                     vmin, vmax = -4.0, 4.0
             else:
                 vmin, vmax = -8.0, 8.0
-            for vc in np.linspace(vmin, vmax, 6):
-                taxels_list.append([uc, vc])
-        taxels = np.asarray(taxels_list, dtype=np.float64)  # (60, 2)
+            columns.append((uc, vmin, vmax))
+        taxels = expand_columns(columns)
 
         return inside, contour, taxels
 
@@ -241,7 +241,7 @@ class AliciaMFingerTactileMapper:
         真机接口：把 Synria `tactile_sdk` 读出的 60 点压力数组 (mN)，
         平滑插值映射到 1:1 真实 Link7/Link8 指腹高精热力图上！
         """
-        vals = np.asarray(values_60_mn, dtype=np.float64).ravel()[:60]
+        vals = pressure_values(values_60_mn).astype(np.float64)
         taxels = self.taxels[side]
         mask = self.masks[side]
 

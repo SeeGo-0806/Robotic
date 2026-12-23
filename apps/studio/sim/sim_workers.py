@@ -317,6 +317,8 @@ def mujoco_sim_worker(
     """独立进程：500 Hz 物理 + 精确重力补偿 + MIT/PV 物理模式 + 1:1 绿球 IK + MoveL 轨迹"""
     import mujoco
     from studio.core.safety_guard import SafetyGuard
+    from robot_core.safety_guard import finite_vector
+    from robot_core.safety_config import finite_number
     from studio.core.trajectory_planner import TrajectoryPlanner
     from studio.sim.scene_builder import (
         DEFAULT_OBJECTS,
@@ -372,6 +374,7 @@ def mujoco_sim_worker(
     cam_enabled = True
     cam_mode = "dual_rgb"
     real_mirror = False
+    workspace_fault = ""
     safety_block_enabled = safety.block_unsafe
     last_cmd_alert: Optional[Dict[str, Any]] = None
     last_cmd_alert_until = 0.0
@@ -440,12 +443,6 @@ def mujoco_sim_worker(
             a = float(fidx - i0)
             data.mocap_pos[traj_dot_mocap_ids[slot]] = (1.0 - a) * xyz_path[i0] + a * xyz_path[i1]
 
-    def _current_clearance_mm() -> float:
-        return min(
-            (float(data.site("left_tip_site").xpos[2]) - tz) * 1000.0,
-            (float(data.site("right_tip_site").xpos[2]) - tz) * 1000.0,
-        )
-
     def _max_vel_rad_s() -> float:
         return max(0.30, speed_setting / 32.0)
 
@@ -485,17 +482,26 @@ def mujoco_sim_worker(
 
         return p, hit_danger, near_edge
 
+    def _checked_joint_plan(goal):
+        # Servo lag can put the measured pose and the next command on different paths.
+        measured = np.array([data.joint(j).qpos[0] for j in ARM_JOINTS])
+        result = planner.plan_joint_sync(measured, goal, base_qpos=data.qpos)
+        if result.ok and not np.array_equal(cmd_joints, measured):
+            result = planner.plan_joint_sync(cmd_joints.copy(), goal, base_qpos=data.qpos)
+        return result
+
     def _accept_direct_joint_target(q_rad_candidate: np.ndarray, silent_warn: bool = False) -> bool:
         nonlocal target_joints
+        plan = _checked_joint_plan(q_rad_candidate)
+        if not plan.ok:
+            _post_cmd_alert("danger", plan.reason, duration=2.5)
+            return False
         fk_data.qpos[:] = data.qpos
         rep = safety.check_fk_pose_safety(model, fk_data, q_rad_candidate)
+        if rep.invalid_input or rep.blocked:
+            _post_cmd_alert("danger", rep.summary_text, duration=2.5)
+            return False
         q_clamped = np.deg2rad(rep.clamped_joints_deg)
-        if rep.blocked and safety_block_enabled:
-            cur_clear = _current_clearance_mm()
-            new_clear = rep.min_clearance_mm if rep.min_clearance_mm is not None else -999.0
-            if new_clear <= cur_clear + 0.5:
-                _post_cmd_alert("danger", rep.summary_text, duration=2.5)
-                return False
         if not silent_warn:
             if rep.level == "danger":
                 _post_cmd_alert("danger", rep.summary_text, duration=2.0)
@@ -505,8 +511,18 @@ def mujoco_sim_worker(
         target_joints = q_clamped
         return True
 
-    def _execute_planned_cartesian(t_pos: np.ndarray, mode: str, arch_h: float, gripper_after: Optional[float] = None) -> None:
+    def _execute_planned_cartesian(t_pos: np.ndarray, mode: str, arch_h: float, gripper_after: Optional[float] = None) -> bool:
         nonlocal target_joints, target_gripper, last_plan_msg
+        if gripper_after is not None:
+            try:
+                gripper_after = finite_number(gripper_after, "gripper")
+            except ValueError:
+                _post_cmd_alert("danger", "无效夹爪目标", duration=2.5)
+                return False
+        error = safety.start_error([data.joint(j).qpos[0] for j in ARM_JOINTS])
+        if error:
+            _post_cmd_alert("danger", error, duration=4.5)
+            return False
         res = planner.plan_cartesian(
             q_start_rad=cmd_joints.copy(),
             target_xyz=t_pos,
@@ -519,38 +535,107 @@ def mujoco_sim_worker(
             _hide_traj_preview()
             last_plan_msg = f"拦截: {res.reason}"
             _post_cmd_alert("danger", res.reason, duration=4.5)
-            return
+            return False
 
         _show_traj_preview(res.xyz_path)
         traj_runner.load(res.q_path_rad, max_vel_rad_s=_max_vel_rad_s(), mode=res.mode)
         target_joints = res.q_path_rad[-1].copy()
         if gripper_after is not None:
+            force_ctrl.stop()
             target_gripper = float(np.clip(gripper_after, 0.0, 1000.0))
         last_plan_msg = (
             f"✓ {res.mode} 全路径预检通过：{len(res.q_path_rad)} 节点, 路程 {res.total_cart_dist_m*100:.1f} cm, "
             f"预计 {traj_runner.duration:.2f}s"
         )
+        return True
 
-    def _execute_planned_joint_sync(q_end_rad: np.ndarray, gripper_after: Optional[float] = None) -> None:
-        nonlocal target_joints, target_gripper, last_plan_msg
-        res = planner.plan_joint_sync(
-            q_start_rad=cmd_joints.copy(),
-            q_end_rad=q_end_rad,
-            base_qpos=data.qpos,
-            safety_block_enabled=safety_block_enabled,
-        )
+    def _execute_planned_joint_sync(q_end_rad: np.ndarray) -> bool:
+        nonlocal target_joints, last_plan_msg
+        res = _checked_joint_plan(q_end_rad)
         if not res.ok:
             _hide_traj_preview()
             last_plan_msg = f"拦截: {res.reason}"
             _post_cmd_alert("danger", res.reason, duration=4.5)
-            return
+            return False
 
         _show_traj_preview(res.xyz_path)
         traj_runner.load(res.q_path_rad, max_vel_rad_s=_max_vel_rad_s(), mode="MoveJ")
         target_joints = res.q_path_rad[-1].copy()
-        if gripper_after is not None:
-            target_gripper = float(np.clip(gripper_after, 0.0, 1000.0))
         last_plan_msg = f"✓ MoveJ 6轴同步预检通过：最大关节跨度 {res.max_joint_span_deg:.1f}°, 预计 {traj_runner.duration:.2f}s"
+        return True
+
+    def _apply_state(cmd):
+        nonlocal panel_owns_pose, target_gripper
+        grip = cmd.get("gripper")
+        try:
+            if grip is not None:
+                grip = float(np.clip(finite_number(grip, "gripper"), 0., 1000.))
+            joints = cmd.get("joints_deg")
+            if joints is not None:
+                q = np.deg2rad(finite_vector(joints, 6, "joints_deg"))
+        except (ValueError, TypeError, OverflowError):
+            _post_cmd_alert("danger", "无效关节或夹爪目标", duration=2.5)
+            return False
+        if joints is not None:
+            accept = _execute_planned_joint_sync if cmd.get("sync_plan", False) else _accept_direct_joint_target
+            if not accept(q):
+                return False
+            panel_owns_pose = True
+        if grip is not None:
+            force_ctrl.stop()
+            target_gripper = grip
+        return True
+
+    def _switch_workspace(cmd):
+        """Runs on the sole simulation thread, before the next control tick."""
+        nonlocal cmd_joints, target_joints, cmd_gripper, target_gripper, tz
+        nonlocal mocap_ik, panel_owns_pose, last_plan_msg, workspace_fault
+
+        # The previous plan and direct target both belong to the old fence.
+        traj_runner.clear()
+        force_ctrl.stop()
+        mocap_ik = False
+        panel_owns_pose = False
+        _hide_traj_preview()
+        last_plan_msg = "工作区变更，旧目标已撤销"
+        try:
+            safety.apply_workspace_bounds(
+                str(cmd.get("zone_id", "active")), str(cmd.get("label", "工作区")),
+                cmd.get("x_min", safety.global_x_min), cmd.get("x_max", safety.global_x_max),
+                cmd.get("y_min", safety.global_y_min), cmd.get("y_max", safety.global_y_max),
+                cmd.get("z_table_m", tz), z_clearance_m=cmd.get("z_clearance_m"),
+            )
+            tz = safety.table_z_m
+            if safety.x_min >= safety.x_max or safety.y_min >= safety.y_max:
+                raise ValueError("工作区无有效交集")
+            _update_ws_overlay(safety.x_min, safety.x_max, safety.y_min, safety.y_max, tz)
+            measured = np.array([data.joint(j).qpos[0] for j in ARM_JOINTS])
+            error = safety.start_error(measured)
+            if error:
+                raise ValueError(error)
+            # Check the measured pose, not clipped joint angles or the last goal.
+            fk_data.qpos[:] = data.qpos
+            mujoco.mj_forward(model, fk_data)
+            table = safety.check_table_clearance(fk_data)
+            center = safety.check_cartesian_target(fk_data.site("grasp_center").xpos)
+            if table.blocked:
+                raise ValueError(table.summary_text)
+            if center.blocked or any(a.level == "danger" for a in center.alerts):
+                raise ValueError(center.summary_text)
+            left = finite_number(data.joint("left_finger").qpos[0], "left_finger")
+            right = finite_number(data.joint("right_finger").qpos[0], "right_finger")
+            grip = float(np.clip(1000.0 * (1.0 - (right - left) / 0.1), 0., 1000.))
+        except (TypeError, ValueError, OverflowError, KeyError, IndexError) as exc:
+            workspace_fault = f"工作区切换后暂停仿真，请重新核验工作区：{exc}"
+            last_plan_msg = workspace_fault
+            _post_cmd_alert("danger", workspace_fault)
+            return
+        cmd_joints = measured.copy()
+        target_joints = measured.copy()
+        cmd_gripper = target_gripper = grip
+        if workspace_fault:
+            _post_cmd_alert("warn", "工作区已重新核验，旧目标已撤销")
+        workspace_fault = ""
 
     dt = float(model.opt.timestep)
     substeps = 8
@@ -570,6 +655,11 @@ def mujoco_sim_worker(
                 if ctype == "quit":
                     stop_evt.set()
                     break
+                elif ctype == "set_active_workspace":
+                    _switch_workspace(cmd)
+                elif workspace_fault and ctype not in ("estop", "set_real_mirror", "sync_real_qpos"):
+                    # Never queue a delayed restart while waiting for valid bounds.
+                    continue
                 elif ctype == "estop":
                     mocap_ik = False
                     traj_runner.clear()
@@ -642,21 +732,6 @@ def mujoco_sim_worker(
                             cmd_gripper = float(g_r)
                         mujoco.mj_forward(model, data)
                         data.mocap_pos[ik_mocap_id] = [0.28, 0.0, tz - 1.5]
-                elif ctype == "set_active_workspace":
-                    x0 = float(cmd.get("x_min", safety.global_x_min))
-                    x1 = float(cmd.get("x_max", safety.global_x_max))
-                    y0 = float(cmd.get("y_min", safety.global_y_min))
-                    y1 = float(cmd.get("y_max", safety.global_y_max))
-                    zt = float(cmd.get("z_table_m", tz))
-                    zc = cmd.get("z_clearance_m")
-                    safety.apply_workspace_bounds(
-                        str(cmd.get("zone_id", "active")),
-                        str(cmd.get("label", "工作区")),
-                        x0, x1, y0, y1, zt,
-                        z_clearance_m=float(zc) if zc is not None else None,
-                    )
-                    tz = float(safety.table_z_m)
-                    _update_ws_overlay(x0, x1, y0, y1, zt)
                 elif ctype == "switch_mode":
                     ctrl_mode = str(cmd["mode"]).upper()
                     apply_servo_mode_gains(model, enabled=enabled, ctrl_mode=ctrl_mode, mit_kp=mit_kp, mit_kd=mit_kd)
@@ -676,26 +751,13 @@ def mujoco_sim_worker(
                     force_ctrl.stop()
                 elif ctype == "set_state":
                     if enabled:
-                        if cmd.get("joints_deg") is not None:
-                            panel_owns_pose = True
-                            q_rad = np.deg2rad(cmd["joints_deg"])
-                            if cmd.get("sync_plan", False):
-                                _execute_planned_joint_sync(q_rad, gripper_after=cmd.get("gripper"))
-                            else:
-                                _accept_direct_joint_target(q_rad)
-                                if cmd.get("gripper") is not None:
-                                    force_ctrl.stop()
-                                    target_gripper = float(np.clip(cmd["gripper"], 0.0, 1000.0))
-                        elif cmd.get("gripper") is not None:
-                            force_ctrl.stop()
-                            target_gripper = float(np.clip(cmd["gripper"], 0.0, 1000.0))
+                        _apply_state(cmd)
                 elif ctype == "set_ik_xyz":
                     if enabled:
-                        panel_owns_pose = True
-                        t_pos = np.asarray(cmd["xyz"], dtype=np.float64)
-                        mode = str(cmd.get("mode", "MoveL"))
-                        arch_h = float(cmd.get("arch_clearance", 0.08))
-                        _execute_planned_cartesian(t_pos, mode=mode, arch_h=arch_h, gripper_after=cmd.get("gripper"))
+                        if _execute_planned_cartesian(cmd.get("xyz"), mode=cmd.get("mode", "MoveL"),
+                                                      arch_h=cmd.get("arch_clearance", 0.08),
+                                                      gripper_after=cmd.get("gripper")):
+                            panel_owns_pose = True
                 elif ctype == "set_pick_marker":
                     xyz = cmd.get("xyz")
                     data.mocap_pos[pick_mocap_id] = np.asarray(xyz, dtype=np.float64) if xyz is not None else [0.28, 0.0, tz - 0.50]
@@ -750,7 +812,7 @@ def mujoco_sim_worker(
                 break
 
             # 2. 1:1 零滞后 6-DOF 绿球实时 IK（真机数字孪生镜像模式下跳过物理积分，保持 1:1 实时同步）
-            if real_mirror:
+            if real_mirror or workspace_fault:
                 mujoco.mj_forward(model, data)
             else:
                 if enabled:
@@ -758,8 +820,7 @@ def mujoco_sim_worker(
                         raw_pos = data.mocap_pos[ik_mocap_id].copy()
                         ball_moved = float(np.linalg.norm(raw_pos - last_mocap_ball_pos)) > 0.0008
                         if ball_moved:
-                            # 用户主动拖动了 3D 绿球 -> 立即接管求解 IK
-                            panel_owns_pose = False
+                            # 保留面板控制权，直至拖动目标通过预检。
                             t_pos, hit_fence, near_edge = _clamp_ball_to_safe_workspace(raw_pos)
                             if hit_fence and safety_block_enabled:
                                 data.mocap_pos[ik_mocap_id] = t_pos
@@ -787,6 +848,8 @@ def mujoco_sim_worker(
                                 max_iters=16,
                             )
                             accepted = _accept_direct_joint_target(q_sol, silent_warn=True)
+                            if accepted:
+                                panel_owns_pose = False
 
                             cur_dist = float(np.linalg.norm(t_pos - data.site("grasp_center").xpos))
                             if (hit_fence and safety_block_enabled) or not accepted or pos_err > 0.015:
@@ -836,10 +899,18 @@ def mujoco_sim_worker(
                         else:
                             err_q = target_joints - cmd_joints
                             max_err = float(np.max(np.abs(err_q)))
-                            if max_err <= max_step_q:
-                                cmd_joints = target_joints.copy()
-                            else:
-                                cmd_joints = np.clip(cmd_joints + err_q * (max_step_q / max_err), soft_min_rad, soft_max_rad)
+                            if max_err > 0:
+                                candidate = (target_joints.copy() if max_err <= max_step_q else
+                                             np.clip(cmd_joints + err_q * (max_step_q / max_err),
+                                                     soft_min_rad, soft_max_rad))
+                                # Servo ticks do not generally coincide with planner samples.
+                                fk_data.qpos[:] = data.qpos
+                                check = safety.check_fk_pose_safety(model, fk_data, candidate)
+                                if check.blocked or check.invalid_input:
+                                    target_joints = cmd_joints.copy()
+                                    _post_cmd_alert("danger", check.summary_text, duration=2.5)
+                                else:
+                                    cmd_joints = candidate
 
                         g_err = target_gripper - cmd_gripper
                         if abs(g_err) <= max_g_step:
@@ -884,7 +955,9 @@ def mujoco_sim_worker(
                 left_c, right_c = _extract_raw_finger_contacts(model, data)
 
                 rt_safety = safety.inspect_mujoco_runtime(model, data).to_dict()
-                if last_cmd_alert is not None and time.perf_counter() < last_cmd_alert_until:
+                if workspace_fault:
+                    rt_safety.update(level="danger", blocked=True, summary=workspace_fault)
+                elif last_cmd_alert is not None and time.perf_counter() < last_cmd_alert_until:
                     order = {"ok": 0, "warn": 1, "danger": 2}
                     if order.get(last_cmd_alert["level"], 0) >= order.get(rt_safety["level"], 0):
                         rt_safety["level"] = last_cmd_alert["level"]
@@ -908,7 +981,9 @@ def mujoco_sim_worker(
                     state_q,
                     {
                         "viewer_alive": True,
+                        "workspace_fault": workspace_fault,
                         "angles_deg": [float(np.rad2deg(a)) for a in q_rad],
+                        "target_angles_deg": np.rad2deg(target_joints).tolist(),
                         "gripper": g_val,
                         "tool_pos": tool_pos.tolist(),
                         "grasp_pos": grasp_pos.tolist(),

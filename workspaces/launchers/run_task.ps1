@@ -37,7 +37,7 @@ if ($Task -eq "menu") {
     Write-Host "  [2] D405 数据集采集                    (环境: msdk)"
     Write-Host "  [3] Stage 3 数据集零泄露划分离线自测    (环境: msdk)"
     Write-Host "  [4] 查看本机 YOLO11-Seg 训练参数帮助   (环境: grasp_train)"
-    Write-Host "  [5] 真机目标抓取只读预览 (--dry-run)   (环境: msdk)"
+    Write-Host "  [5] Stage 5 视觉抓取离线回放/合成预览 (--dry-run，不联机) (环境: msdk)"
     Write-Host "  [6] 远程 5070 (ZZZ) 全链路联机体检     (工具: zzz + SSH)"
     Write-Host "  [7] 打开远程 5070 训练控制台           (工具: Gullix + Web)"
     Write-Host "  [8] 检查本机全部 3 套环境健康状态"
@@ -83,9 +83,33 @@ switch ($Task) {
         Write-Host "  $TrainPy C:\Robotic\projects\grasp\02_model_training\scripts\train_yolo11_seg.py --data C:\Robotic\projects\grasp\01_data_collection\processed\20261210_grasp_v1\dataset.yaml --run-name grasp_v1_yolo11s"
     }
     "grasp-dry" {
-        Show-Banner "Stage 5: 真机两段式视觉抓取安全预览 (--dry-run)" "msdk ($MsdkPy)"
+        Show-Banner "Stage 5: 视觉抓取严格离线预览 (--dry-run，禁止真机联机与执行)" "msdk ($MsdkPy)"
+        $forwardArgs = @()
+        foreach ($arg in @($ExtraArgs)) {
+            $token = [string]$arg
+            $lower = $token.ToLowerInvariant()
+            if ($lower -match '^(--e|-e)' -or $lower -eq '/execute') {
+                [Console]::Error.WriteLine("[04 安全拦截] grasp-dry 预览入口严禁传入执行参数或缩写 ($token)，真机执行已阻断。")
+                exit 4
+            }
+            if ($lower -match '^--p') {
+                [Console]::Error.WriteLine("[04 安全拦截] grasp-dry 为严格离线预览，禁止传入真机串口参数或缩写 ($token)。")
+                exit 2
+            }
+            if ($lower -match '^--d' -and $lower -ne '--dry-run') {
+                [Console]::Error.WriteLine("[04 安全拦截] 禁止使用模糊参数缩写 ($token)，请使用完整参数 --dry-run。")
+                exit 2
+            }
+            if ($lower -eq '--dry-run') {
+                continue
+            }
+            $forwardArgs += $token
+        }
         Set-Location $LogsDir
-        & $MsdkPy (Join-Path $RoboticRoot "projects\grasp\03_inference_deploy\scripts\run_grasp_pipeline.py") --dry-run @ExtraArgs
+        & $MsdkPy (Join-Path $RoboticRoot "projects\grasp\03_inference_deploy\scripts\run_grasp_pipeline.py") --dry-run @forwardArgs
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
     }
     "zzz-check" {
         Show-Banner "远程 Ubuntu RTX 5070 (ZZZ) 全链路联机体检" "全局 zzz CLI + Gullix + SSH"

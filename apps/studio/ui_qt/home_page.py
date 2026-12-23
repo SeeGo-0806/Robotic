@@ -50,7 +50,19 @@ class HomePageWidget(QWidget):
         # 顶部标题与系统就绪状态
         title = QLabel("Alicia-M 实验室上位机 V5.1")
         title.setStyleSheet("font-size: 22px; font-weight: bold; color: #e6edf3;")
-        lay.addWidget(title)
+        title_row = QHBoxLayout()
+        title_row.addWidget(title, 1)
+        self.btn_experiment = QPushButton("＋ 新建离线实验")
+        self.btn_experiment.setCheckable(True)
+        self.btn_experiment.setObjectName("primaryBtn")
+        title_row.addWidget(self.btn_experiment)
+        lay.addLayout(title_row)
+
+        from studio.ui_qt.experiment_panel import ExperimentPanel
+        self.experiment_panel = ExperimentPanel(self)
+        self.experiment_panel.hide()
+        self.btn_experiment.toggled.connect(self.experiment_panel.setVisible)
+        lay.addWidget(self.experiment_panel)
 
         sub = QLabel("简约流畅 · 单窗口零遮挡 · 按需启动防卡顿 · 全物理前馈 MIT 底层 + 课程视觉插件挂载")
         sub.setWordWrap(True)

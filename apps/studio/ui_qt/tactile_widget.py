@@ -39,6 +39,12 @@ class _SingleFingerCanvas(QWidget):
         self.setMinimumSize(180, 115)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
+    def clear_reading(self) -> None:
+        if self._frame is not None or self._qimg is not None:
+            self._frame = None
+            self._qimg = None
+            self.update()
+
     def update_frame(self, frame: FingerTactileFrame) -> None:
         self._frame = frame
         pmap = frame.pressure_map  # (ny, nx), NaN outside contour
@@ -67,7 +73,7 @@ class _SingleFingerCanvas(QWidget):
             cop_s = f"CoP({self._frame.cop_mm[0]:.1f},{self._frame.cop_mm[1]:.1f})" if self._frame.cop_mm else "无接触"
             hdr = f"{self.side_title}: {self._frame.total_force_mn:.0f} mN | 峰 {self._frame.peak_pressure:.1f} | {cop_s}"
         else:
-            hdr = f"{self.side_title}: 0 mN | 无接触"
+            hdr = f"{self.side_title} · 无有效读数"
         p.drawText(6, 14, hdr)
 
         box = QRect(6, hdr_h + 2, max(10, self.width() - 12), max(10, self.height() - hdr_h - 6))
@@ -186,6 +192,7 @@ class TactileHeatmapWidget(QWidget):
         self._connected = False
         self._last_contacts_empty = False
         self._last_draw_ts = 0.0
+        self._real_validity = None
         self.update_from_contacts([], [])
 
     def set_available_ports(self, ports: List[str]) -> None:
@@ -225,6 +232,10 @@ class TactileHeatmapWidget(QWidget):
         left_contacts: List[Tuple[float, float, float]],
         right_contacts: List[Tuple[float, float, float]],
     ) -> None:
+        if self._real_validity is not None:
+            self._last_draw_ts = 0.0
+            self._last_contacts_empty = False
+            self._real_validity = None
         is_empty = (len(left_contacts) == 0) and (len(right_contacts) == 0)
         # 空接触态脏检测：连续无接触直接跳过高斯热力图计算与 QImage 拷贝，待机 0% CPU！
         if is_empty and self._last_contacts_empty:
@@ -238,13 +249,23 @@ class TactileHeatmapWidget(QWidget):
         self.left_canvas.update_frame(frames["left"])
         self.right_canvas.update_frame(frames["right"])
 
-    def update_from_real_60pt(self, left_60: np.ndarray, right_60: np.ndarray) -> None:
+    def update_from_real_60pt(self, left_60: Optional[np.ndarray], right_60: Optional[np.ndarray]) -> None:
+        validity = (left_60 is not None, right_60 is not None)
+        if validity != self._real_validity:
+            self._last_draw_ts = 0.0
+            self._real_validity = validity
+        if left_60 is None:
+            self.left_canvas.clear_reading()
+        if right_60 is None:
+            self.right_canvas.clear_reading()
+        if left_60 is None and right_60 is None:
+            return
         now = time.perf_counter()
         if (now - self._last_draw_ts) < 0.095:
             return
         self._last_draw_ts = now
         self._last_contacts_empty = False
-        fl = self.mapper.from_real_60pt_values("left", left_60)
-        fr = self.mapper.from_real_60pt_values("right", right_60)
-        self.left_canvas.update_frame(fl)
-        self.right_canvas.update_frame(fr)
+        if left_60 is not None:
+            self.left_canvas.update_frame(self.mapper.from_real_60pt_values("left", left_60))
+        if right_60 is not None:
+            self.right_canvas.update_frame(self.mapper.from_real_60pt_values("right", right_60))

@@ -1,0 +1,4 @@
+{
+  "arm": "mock_arm",
+  "gripper": "mock_parallel"
+}

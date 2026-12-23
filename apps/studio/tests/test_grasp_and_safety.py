@@ -57,6 +57,28 @@ def _run_sync_plan(model, data, plan, gripper_val, max_vel=0.95, table_z_m: floa
     return z_trace, min_tip_z_mm
 
 
+def _plan_after_closing(planner, data, q_start, target):
+    """Only this CPU simulation fixture requests recovery after finger contact."""
+    start = planner.safety.check_table_clearance(data)
+    assert not start.invalid_input
+    plan = planner.plan_cartesian(q_start, target, mode="MoveL", base_qpos=data.qpos)
+    if not start.blocked:
+        return plan, [], float("inf")
+    assert not plan.ok and not plan.q_path_rad, "普通搬运不得自动脱离"
+    lift = data.site("grasp_center").xpos.copy()
+    lift[2] += 0.012
+    recovery = planner.plan_cartesian(q_start, lift, mode="MoveL", base_qpos=data.qpos,
+                                      table_recovery=True)
+    assert recovery.ok, recovery.reason
+    assert not planner.safety.check_table_clearance(planner.fk_data).blocked
+    trace, tip = _run_sync_plan(planner.model, data, recovery, gripper_val=200.0,
+                                max_vel=0.85, table_z_m=planner.safety.table_z_m)
+    assert tip >= 0, f"脱离过程中指尖穿桌 {tip:.3f} mm"
+    assert not planner.safety.check_table_clearance(data).blocked
+    q_clear = np.array([float(data.joint(j).qpos[0]) for j in ARM_JOINTS])
+    return planner.plan_cartesian(q_clear, target, mode="MoveL", base_qpos=data.qpos), trace, tip
+
+
 def _close_gripper_smooth(model, data, target_gripper=200.0, steps=260):
     dt = float(model.opt.timestep)
     g_start = float(np.clip((1.0 - (-data.actuator("act_left_finger").ctrl[0] / 0.05)) * 1000.0, 0.0, 1000.0))
@@ -99,12 +121,13 @@ def test_movel_large_dx_small_dz_carry() -> None:
 
     # 2. 关键测试：MoveL 大范围 +X (0.28 -> 0.40, +12 cm) 且仅小幅 +Z (+2.5 cm)!
     target_carry = [cube0[0] + 0.12, cube0[1], cube0[2] + 0.025]
-    p_carry = planner.plan_cartesian(q_cur(), target_carry, mode="MoveL", base_qpos=data.qpos)
+    p_carry, lift_trace, lift_min = _plan_after_closing(planner, data, q_cur(), target_carry)
     assert p_carry.ok, f"MoveL 平移 X 规划失败: {p_carry.reason}"
     z_trace, min_tip_z = _run_sync_plan(model, data, p_carry, gripper_val=200.0, max_vel=0.85, table_z_m=safety.table_z_m)
 
     cube_after_x = data.body("red_cube").xpos.copy()
-    z_dip_mm = (z_start_carry - min(z_trace)) * 1000.0
+    z_dip_mm = (z_start_carry - min(lift_trace + z_trace)) * 1000.0
+    min_tip_z = min(lift_min, min_tip_z)
     rt1 = safety.inspect_mujoco_runtime(model, data)
     lc, rc = _extract_raw_finger_contacts(model, data)
     fl, fr = sum(c[2] for c in lc), sum(c[2] for c in rc)
@@ -157,7 +180,8 @@ def test_real_physics_pick_and_lift_all_objects() -> None:
 
         _close_gripper_smooth(model, data, target_gripper=200.0)
 
-        p3 = planner.plan_cartesian(q_cur(), [obj0[0], obj0[1], obj0[2] + 0.14], mode="MoveL", base_qpos=data.qpos)
+        p3, _, _ = _plan_after_closing(planner, data, q_cur(), [obj0[0], obj0[1], obj0[2] + 0.14])
+        assert p3.ok, p3.reason
         _run_sync_plan(model, data, p3, gripper_val=200.0, max_vel=0.85)
         for _ in range(300):
             mujoco.mj_step(model, data)
