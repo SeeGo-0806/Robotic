@@ -52,8 +52,8 @@ grasp_geometry:
   link6_to_grasp_center_z_m: 0.122
 
 camera:
-  width: 1280                              # D405 原生 HD 720p 高清流（覆盖默认 profile 的 640x480）
-  height: 720
+  width: 640                               # 与底层 robot_core 档案 (alicia_m_d405_synria.yaml) 保持 640x480@30 严格一致，避免 1280x720 拖垮 CPU 帧率
+  height: 480
   fps: 30
 
 # 压触力控参数已统一收口至底层 Layer 1 (C:\Robotic\hardware\calibration\tactile_grasp_profile.yaml)

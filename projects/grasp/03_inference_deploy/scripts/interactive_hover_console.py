@@ -576,8 +576,8 @@ def build_robot_profile_dict(
         for _cname, cspec in cams.items():
             if isinstance(cspec, dict) and str(cspec.get("adapter", "")).lower() == "realsense_d405":
                 cparams = cspec.setdefault("params", {})
-                cparams["width"] = int(cam_cfg.get("width", 1280))
-                cparams["height"] = int(cam_cfg.get("height", 720))
+                cparams["width"] = int(cam_cfg.get("width", 640))
+                cparams["height"] = int(cam_cfg.get("height", 480))
                 cparams["fps"] = int(cam_cfg.get("fps", 30))
     return cfg
 
@@ -924,6 +924,7 @@ class VisionGraspHub:
         self.get_link6_T_fn = get_link6_T_fn
 
         self._stop = threading.Event()
+        self._infer_paused = threading.Event()
         self._lock = threading.Lock()
         self._plugin_lock = threading.Lock()
         self._latest_rgb: Optional[np.ndarray] = None
@@ -935,6 +936,7 @@ class VisionGraspHub:
         self._infer_seq: int = 0
         self._last_cam_ts: float = -1.0
         self._infer_ts: float = -1.0
+        self._infer_done_ts: float = -1.0
         self._thread: Optional[threading.Thread] = None
 
     @property
@@ -981,6 +983,13 @@ class VisionGraspHub:
         self._thread = threading.Thread(target=self._loop, daemon=True, name="vision_grasp_hub")
         self._thread.start()
 
+    def set_infer_paused(self, paused: bool) -> None:
+        """机械臂 100 Hz MIT 运动期间暂停后台 CPU ONNX 推理，避免抢占 GIL/CPU 导致运动卡顿（实时预览不受影响）。"""
+        if paused:
+            self._infer_paused.set()
+        else:
+            self._infer_paused.clear()
+
     def stop(self, timeout_s: float = 2.0) -> bool:
         self._stop.set()
         thr = self._thread
@@ -993,34 +1002,53 @@ class VisionGraspHub:
             self._thread = None
         return True
 
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                cf: CameraFrame = self._cam_getter()
-                if self._camera_requirement and not validate_camera_frame(cf, self._camera_requirement)[0]:
-                    time.sleep(0.03)
-                    continue
-            except Exception:
-                time.sleep(0.05)
-                continue
+    def _poll_live_camera(self) -> bool:
+        """从底层相机拉取最新帧用于低延迟预览（与重型推理线程解耦，避免预览被推理卡成 1 FPS）。"""
+        if self._cam_getter is None:
+            return False
+        try:
+            cf: CameraFrame = self._cam_getter()
+            if self._camera_requirement and not validate_camera_frame(cf, self._camera_requirement)[0]:
+                return False
+        except Exception:
+            return False
+        if not cf.connected or cf.rgb is None or cf.depth_m is None:
+            return False
+        ts = float(cf.timestamp)
+        with self._lock:
+            if ts == self._last_cam_ts and ts > 0:
+                return True
+            self._last_cam_ts = ts
+            self._latest_rgb = cf.rgb.copy()
+            self._latest_depth_m = cf.depth_m.copy()
+            self._latest_intr = cf.intrinsics.to_dict()
+            self._frame_seq += 1
+        return True
 
-            if not cf.connected or cf.rgb is None or cf.depth_m is None:
+    def _loop(self) -> None:
+        last_infer_cam_ts = -1.0
+        while not self._stop.is_set():
+            if self._infer_paused.is_set():
                 time.sleep(0.03)
                 continue
-            if cf.timestamp == self._last_cam_ts and cf.timestamp > 0:
+            if not self._poll_live_camera():
+                time.sleep(0.025)
+                continue
+            with self._lock:
+                if self._latest_rgb is None or self._latest_depth_m is None or self._latest_intr is None:
+                    continue
+                cam_ts = self._last_cam_ts
+                if cam_ts == last_infer_cam_ts and cam_ts > 0:
+                    rgb = None
+                else:
+                    rgb = self._latest_rgb.copy()
+                    depth_m = self._latest_depth_m.copy()
+                    intr = dict(self._latest_intr)
+                    ctx_snap = dict(self.calib_ctx)
+            if rgb is None:
                 time.sleep(0.015)
                 continue
-            rgb = cf.rgb.copy()
-            depth_m = cf.depth_m.copy()
-            intr = cf.intrinsics.to_dict()
-            with self._lock:
-                self._last_cam_ts = float(cf.timestamp)
-                self._latest_rgb = rgb
-                self._latest_depth_m = depth_m
-                self._latest_intr = intr
-                self._frame_seq += 1
-                fid = self._frame_seq
-                ctx_snap = dict(self.calib_ctx)
+            last_infer_cam_ts = cam_ts
 
             try:
                 t0 = time.perf_counter()
@@ -1041,17 +1069,20 @@ class VisionGraspHub:
                 )
                 poses = pred.predict(obs)
                 ranked = rank_grasps_near_to_far(dets, poses, max_pick_width_mm=self.max_pick_width_mm)
-                dt_ms = (time.perf_counter() - t0) * 1000.0
+                done_ts = time.perf_counter()
+                dt_ms = (done_ts - t0) * 1000.0
                 with self._lock:
                     self._latest_ranked = ranked
                     self._latest_infer_ms = dt_ms
-                    self._infer_seq = fid
-                    self._infer_ts = float(cf.timestamp)
+                    self._infer_seq += 1
+                    self._infer_ts = cam_ts
+                    self._infer_done_ts = done_ts
             except Exception as exc:
                 print(f"\n  [视觉/预测推理告警] {exc}", flush=True)
                 time.sleep(0.2)
 
     def get_render_frame(self, ui_state: Dict[str, Any], tactile_data: Dict[str, Any]) -> Optional[np.ndarray]:
+        self._poll_live_camera()
         with self._lock:
             if self._latest_rgb is None or self._latest_intr is None:
                 return None
@@ -1069,11 +1100,19 @@ class VisionGraspHub:
 
     def wait_fresh_ranked(self, timeout_s: float = 2.0) -> List[Dict[str, Any]]:
         with self._lock:
-            base_seq = self._frame_seq
+            base_infer_seq = self._infer_seq
         deadline = time.perf_counter() + timeout_s
         while time.perf_counter() < deadline:
+            now = time.perf_counter()
             with self._lock:
-                if self._infer_seq > base_seq and 0 <= time.perf_counter() - self._infer_ts <= FRAME_MAX_AGE_S:
+                # 推理入队前已校验相机帧 <= FRAME_MAX_AGE_S；这里按推理完成新鲜度 + 有界总延迟窗口判定，
+                # 避免 CPU ONNX 推理 (>500ms) 把刚算完的新结果误判为过期导致永远报“未找到”
+                max_total_age = min(2.5, max(FRAME_MAX_AGE_S, self._latest_infer_ms / 1000.0 + FRAME_MAX_AGE_S))
+                if (
+                    self._infer_seq > base_infer_seq
+                    and 0 <= now - self._infer_done_ts <= FRAME_MAX_AGE_S
+                    and 0 <= now - self._infer_ts <= max_total_age
+                ):
                     return list(self._latest_ranked)
             time.sleep(0.03)
         return []  # A timeout must not bring back a previous target.
@@ -1128,7 +1167,7 @@ def main() -> int:
     calib_ctx = load_calibration_context()
     geom_cfg = deploy_cfg["grasp_geometry"]
     robot_cfg = deploy_cfg["robot"]
-    cam_cfg = deploy_cfg.get("camera", {"width": 1280, "height": 720, "fps": 30})
+    cam_cfg = deploy_cfg.get("camera", {"width": 640, "height": 480, "fps": 30})
     tac_cfg = deploy_cfg.get("tactile_grasp", {})
     plug_cfg = deploy_cfg.get("plugins", {})
 
@@ -1311,12 +1350,19 @@ def main() -> int:
                 state["gripper"] = float(gripper)
             return StepOutcome(ok=True, step=step, reason="dry_run", action_status="succeeded", error_code="none")
         _check_active()
-        if "move_joints" in getattr(bot, "__dict__", {}):
-            ok = bool(bot.move_joints(q_target_deg, gripper=gripper, speed=eff_speed, wait=True, timeout_s=18.0))
-            out = evaluate_action_result(step, None, fallback_ok=ok)
-        else:
-            res = bot.move_joints_result(q_target_deg, gripper=gripper, speed=eff_speed, wait=True, timeout_s=18.0)
-            out = evaluate_action_result(step, res)
+        pause_fn = getattr(hub, "set_infer_paused", None)
+        if callable(pause_fn):
+            pause_fn(True)
+        try:
+            if "move_joints" in getattr(bot, "__dict__", {}):
+                ok = bool(bot.move_joints(q_target_deg, gripper=gripper, speed=eff_speed, wait=True, timeout_s=18.0))
+                out = evaluate_action_result(step, None, fallback_ok=ok)
+            else:
+                res = bot.move_joints_result(q_target_deg, gripper=gripper, speed=eff_speed, wait=True, timeout_s=18.0)
+                out = evaluate_action_result(step, res)
+        finally:
+            if callable(pause_fn):
+                pause_fn(False)
         if state["quit"] or interrupted.is_set() or (epoch is not None and cmd_epoch[0] != epoch):
             return StepOutcome(
                 ok=False,
