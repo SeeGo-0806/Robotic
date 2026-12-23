@@ -70,6 +70,7 @@
 | EXP-004 | 2026-12-10 | V5.2 工业级 7 段限加加速度 S 曲线柔顺缓启引擎 (`smooth_motion.py` + `verify_scurve_soft_start.py`) | —（真机/仿真/导出脚本三端 1:1 统一） | — | `a_max=1.40 rad/s², j_max=4.50 rad/s³` | `smooth_motion.py` | 真机 `COM9` 高速 `speed=45` 全 6 轴大跨度往返实测：去程 **`92.9/100`**、返程 **`94.5/100`**（全 6 轴均 ≥90，J2=97/J3=96/J5=98），起步前 0.4s 大关节速度顿挫压至 **`0.34–0.91°/s`**、力矩增量 `1.1–3.1 N·m`，彻底根治高速起步卡顿甩抖 |
 | EXP-005 | 2026-12-16 | D405 目标抓取 V1 (`YOLO11s-Seg` 实例分割 + 零泄露 7 Session 划分 + ONNX 导出) | `projects/grasp/01_data_collection/raw/20261210_grasp_v1` (`block/pen/cap/stone`) | 280（198/42/40） | `yolo11_seg_rtx3060.yaml` (`yolo11s-seg.pt`, 100 ep, RTX 3060) | `grasp_v1_yolo11s_best.pt` → `03_inference_deploy/models/grasp_v1_yolo11s.onnx` | 独立 Test 集（`S01_t1429`, 40 图 / 144 实例）闭卷盲评：**Box/Mask mAP50 = `0.9819`**、**Box mAP50-95 = `0.8897`**、**Mask mAP50-95 = `0.8250`**（`block=0.956 / stone=0.889 / pen=0.769 / cap=0.686`），无过拟合；已导出 ONNX 待真机 `--dry-run` 与两段式 Look-Again 实抓验收 |
 | EXP-006 | 2026-12-17 | Layer 1 跨机底层底座 (`packages/robot_core`) + V5.4 最小充分力 50Hz 压触力控 (`COM8` #1/#2 + `COM9`) | —（实测标定写入 `hardware/calibration/tactile_grasp_profile.yaml`） | — | `packages/robot_core/configs/profiles/alicia_m_d405_synria.yaml` | `tactile_grasp_profile.yaml` | ① 定位并解决 Alicia-M FW108 M7 约 `10u` 帧间边沿触发死区（引入 `12u` 迟滞事件门控，10/10 精确跟踪）；② 真机海绵实测：`COM8` 双指 60 点 @ 62 Hz（零点 `0.0 mN`），在线辨识 $K_{\text{eff}}=7.34\text{ mN/u}$、应力集中 `0.15`、夹爪段 Z 下坠 **`0.42 mm`**；③ 结合实测规律将力控升级为「最小充分力原则」（轻硬物小接触面给小 mN，软物大包络按温和面压，滑移按需补力），并抽离纯无 UI `packages/robot_core` 三层解耦架构（全套 `3+13+3` 测试 100% 通过） |
+| EXP-007 | 2026-12-23 | 压触自适应力控 V3 (`fingertip_grasp_stop_v3`) + P0–P2/R06 底座真机夹爪实测验收 | `projects/grasp/01_data_collection/raw/tactile_grasp_bench/` | 27 | `hardware/calibration/tactile_grasp_profile.yaml` (`fingertip_grasp_stop_v3`) | `packages/robot_core/robot_core/force_control.py` | 离线 44/44 进程通过（067/069 收口）后，负责人现场使用上位机真机多轮实测 V3 压触抓取：**多个物体均在刚达到可抓取状态时灵敏锁停、不再过压**，无异常抖动；以此版本为稳定底层基线，下一步推进 V6 视觉悬停与自动抓取联调 |
 
 ---
 
@@ -97,3 +98,7 @@
 ### 2026-12-23 · 068 力控复核
 
 [067 反例、27 条历史曲线和 44 个隔离进程](reviews/R06_067_CODEX.md)。未经真机验证。
+
+### 2026-12-23 · 071 压触 V3 真机实测通过（EXP-007）
+
+负责人现场通过 Studio 上位机实测新版压触力控 V3（多物体连续验证），在可抓取瞬间灵敏停压、无过压继续加 mN 现象；确立当前 `robot_core` + Studio + 压触 V3 为稳定底座基线，下一步清理冗余临时测试文件并推进 V6 视觉悬停与抓取验证。

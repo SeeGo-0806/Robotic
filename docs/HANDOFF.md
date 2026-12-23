@@ -26,14 +26,14 @@ Codex 每周一 09:00（本机东京时间）独立巡查，报告与给 Antigra
 
 | 字段 | 唯一当前值 |
 |---|---|
-| 交接序号 | 070 |
-| 任务 | 069 离线收口与 Studio 人工监护真机夹爪 V3 验证准备 |
-| 状态 | 069 离线回归全绿（44/44 进程 + V6 18/18）；V6 自动 pick 保持 `grip_unverified` 阻断；L1–L4 自动联机仍未放行 |
-| 下一位 | 负责人（现场 Studio 人工监护夹爪 V3 实测）+ Antigravity |
-| 下一步 | 完成本地分批 Git 收口后，由负责人在 Studio 人工监护下实测压触夹爪 V3；自动 pick 需在建立独立夹稳判据后再解锁 |
-| 写入范围 | 本轮仅收口 069 文档并分批提交本地 Git（不含 `projects/auto_real2sim/`，不 push） |
-| 证据 | [068 独立复核](reviews/R06_067_CODEX.md) · `runtime_logs/r06_069/final_full.log`（44/44 exit=0）· `runtime_logs/r06_069/admit_end.log` |
-| 待负责人决策 | 分批提交核对后决定是否推送 `origin/main`；现场启动 Studio 人工监护夹爪实测 |
+| 交接序号 | 071 |
+| 任务 | 确立 `robot_core` + 压触 V3 稳定基线，清理冗余测试项并推进 V6 视觉悬停/抓取验证 |
+| 状态 | 压触力控 V3 现场多物体真机实测通过（EXP-007，灵敏停压无过压）；V6 自动 `pick` 当前仍保持 `grip_unverified` 门禁，待接入独立夹稳判据后解锁 |
+| 下一位 | 负责人（确认冗余清理清单 + 决定 V6 验证方式）+ Antigravity |
+| 下一步 | ① 经负责人确认后清理冗余测试日志/临时目录；② 先在 V6 验证 `hover` / 视觉定位预览，或补齐 V6 独立夹稳判据后联调完整 `pick` |
+| 写入范围 | 文档更新已落盘；清理操作待负责人确认清单后执行 |
+| 证据 | [实验记录 EXP-007](experiment_log.md) · 本地提交 `d36540a`..`2a3704d` · `runtime_logs/r06_069/final_full.log`（44/44 exit=0） |
+| 待负责人决策 | ① 确认待清理的冗余目录/文件清单；② 选择 V6 第一步：先测 `hover`/定位预览，还是先解锁 `pick` 夹稳判据再测完整抓取 |
 
 ## 如何交接
 
@@ -143,3 +143,4 @@ Codex 每周一 09:00（本机东京时间）独立巡查，报告与给 Antigra
 - 069 · 负责人委托夹稳判据和只读准入整改。无独立实证不得自动抓运，无只读证据不得连接。
 - 069 补充 · 发现 07 预演及 hover_above_target.py 默认路径会调用 SDK。追加后者与 07 预演的联机准入阻断。
 - 070 · 2026-12-23 · 069 离线收口 · Antigravity（经负责人确认，Codex 额度耗尽前已跑完全部 `r06_069` 验证）。核实 `runtime_logs/r06_069/final_full.log` 全部 44/44 离线进程 `exit=0`、`admit_end.log` 7 组只读准入阻断探针通过、复跑 `test_v6_failure_propagation.py` 18/18 OK、`hover_above_target.py --target block` 默认路径 `L1 BLOCKED / DEVICE_IO=NONE (exit=2)`、`shared/check_readonly_admission.py` 正常输出 `L1 BLOCKED (exit=1)`。按负责人决定先执行本地分批 Git 提交（排除 `projects/auto_real2sim/`，暂不 push），再由负责人在 Studio 人工监护下实测压触夹爪 V3；V6 自动 `pick` 保持 `grip_unverified` 阻断直至独立夹稳判据闭环。
+- 071 · 2026-12-23 · 压触 V3 真机实测通过 & 架构基线确立 · 负责人 + Antigravity。负责人使用上位机实测新版压触力控 V3（多个物体连续抓取），可抓取时灵敏锁停且无过压，记为 [EXP-007](experiment_log.md)。同步更新 `README.md`、`docs/experiment_log.md`、`docs/HANDOFF.md`；已扫描冗余测试日志与临时目录待负责人确认后清理，下一步朝 Robotic 统一框架目标推进 V6 视觉悬停与抓取。

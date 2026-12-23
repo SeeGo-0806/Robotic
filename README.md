@@ -2,7 +2,13 @@
 
 本仓库统一管理 **Alicia-M（操作臂）+ Alicia-D（示教臂）+ RealSense D405 + Synria 60 点双指电子皮肤** 及未来多机型扩展的全流程研发，并已与远程 **Ubuntu 24.04 + RTX 5070 12 GB（节点 `ZZZ-RTX5070`）** 完成 **Gullix + SSH + `zzz-train`** 三层联机。
 
+> **当前稳定基线（2026-12-23 · EXP-007）**：
+> - **Layer 1 `robot_core`** 已彻底剥离对 Studio 的反向依赖（静态边界 0 例外、Windows 独立 wheel 验收通过），集成动作终态 `ActionResult`、退出清理策略、R06 桌高/工作区门禁与 7 段 S 曲线。
+> - **压触自适应力控 V3 (`fingertip_grasp_stop_v3`)** 已完成 44 组离线回归与多物体真机实测（刚达可抓取状态即灵敏锁停、防过压），作为后续抓取与上层算法的统一底座。
+> - **下一步**：推进 **V6 模块化视觉与 6-DoF 抓取控制台**（`projects/grasp/03_inference_deploy/scripts/interactive_hover_console.py`）的真机悬停与闭环抓取验证。
+
 > **团队协作必读导航**：
+> - [当前交接板](docs/HANDOFF.md) · [分阶段架构路线图](docs/ROBOTIC_ROADMAP.md)
 > - [Studio 新建离线实验与 CLI](apps/experiments/README.md) · 通用关节、六轴夹爪、只读 Replay
 > - 底层跨机 SDK 与换机/换系统接入指南：[packages/robot_core/README.md](packages/robot_core/README.md)
 > - 全仓防迷路总控地图（环境 / 目录 / 启动器）：[docs/WORKSPACE_MAP.md](docs/WORKSPACE_MAP.md)
