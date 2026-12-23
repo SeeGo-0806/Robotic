@@ -3,6 +3,7 @@
 本仓库统一管理 **Alicia-M（操作臂）+ Alicia-D（示教臂）+ RealSense D405 + Synria 60 点双指电子皮肤** 及未来多机型扩展的全流程研发，并已与远程 **Ubuntu 24.04 + RTX 5070 12 GB（节点 `ZZZ-RTX5070`）** 完成 **Gullix + SSH + `zzz-train`** 三层联机。
 
 > **团队协作必读导航**：
+> - [Studio 新建离线实验与 CLI](apps/experiments/README.md) · 通用关节、六轴夹爪、只读 Replay
 > - 底层跨机 SDK 与换机/换系统接入指南：[packages/robot_core/README.md](packages/robot_core/README.md)
 > - 全仓防迷路总控地图（环境 / 目录 / 启动器）：[docs/WORKSPACE_MAP.md](docs/WORKSPACE_MAP.md)
 > - 远程 RTX 5070 联机训练手册：[remote_train/README.md](remote_train/README.md)

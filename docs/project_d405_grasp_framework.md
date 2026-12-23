@@ -169,7 +169,7 @@ C:\AGY\Miniconda3\envs\grasp_train\python.exe C:\Robotic\02_model_training\scrip
 ## 6. Stage 5：从掩码到真机两段式「Look-Again」实物抓取
 
 ### 6.1 掩码 → 基座 3D 抓取姿态 `(x, y, z, yaw, width)` 的 6 步精确数学链
-全部封装在 [grasp_pose_estimator.py](file:///C:/Robotic/03_inference_deploy/scripts/grasp_pose_estimator.py) 中：
+全部封装在 [grasp_pose_estimator.py](file:///C:/Robotic/projects/grasp/03_inference_deploy/scripts/grasp_pose_estimator.py)（并在 V6 架构中被默认 6-DoF 预测器 [mask_depth_topdown.py](file:///C:/Robotic/projects/grasp/03_inference_deploy/predictors/mask_depth_topdown.py) 复用）中：
 1. **掩码微腐蚀（2~3 px）**：去掉物体最外圈 2 像素的深度边缘飞点（Depth Flying Pixels，双目相机的经典边缘误差）；
 2. **D405 对齐深度反投影**：只对掩码内部有效深度像素做针孔反投影，得到相机系 3D 点云 $P_{\text{cam}}$；
 3. **手眼外参 + SDK-M 正运动学变换到基座系**：
@@ -185,11 +185,15 @@ C:\AGY\Miniconda3\envs\grasp_train\python.exe C:\Robotic\02_model_training\scrip
 6. **把 `grasp_center` 转回 SDK-M 的 `tool0` 目标矩阵**：
    - `workbench_sim2real.yaml` 标明：`grasp_center` 在 `link6` 的 `+0.122 m` Z 处，而原厂 `tool0` 在 `link6` 的 `+0.150 m` Z 处（相差 `28 mm`）！脚本会自动补齐这段偏置，保证真机指尖精准包住物体中心！
 
-### 6.2 两段式 Look-Again 闭环状态机（[run_grasp_pipeline.py](file:///C:/Robotic/03_inference_deploy/scripts/run_grasp_pipeline.py)）
+### 6.2 两段式 Look-Again 闭环状态机（[run_grasp_pipeline.py](file:///C:/Robotic/projects/grasp/03_inference_deploy/scripts/run_grasp_pipeline.py) / [interactive_hover_console.py](file:///C:/Robotic/projects/grasp/03_inference_deploy/scripts/interactive_hover_console.py)）
 1. **高空扫描位（Scan Pose, `~35 cm`）**：D405 拍一帧 → ONNX 推理 `YOLO11-Seg` → 解算目标粗位姿 $(x_1, y_1, z_1, \text{yaw}_1)$；
 2. **近距精瞄位（Hover Look-Again, `z_top + 0.14 m`）**：机械臂低速飞到 $(x_1, y_1)$ 正上方 14 cm 处稳住 0.3s → D405 近距再拍一帧 → 重新解算高精度 $(x_2, y_2, z_2, \text{yaw}_2, \text{width}_2)$（手眼旋转误差随距离线性缩小 2.5 倍，精度压至 `< 1.5 mm`！）；
 3. **预张开 & 垂直下探抓取**：按 `width_2 + 15 mm` 预张开夹爪并转好 `yaw_2` → 垂直慢速下探到 `z_grasp` → 闭合夹爪 → 垂直抬升至安全高度 → 移至放置区松爪 → 平滑回安全扫描位；
 4. **默认 `--dry-run` 安全守则**：不加 `--execute` 只在屏幕打印并可视化所有 3D 抓取位姿与安全检查结果，确认无误后再加 `--execute` 上真机！退出或 `Ctrl+C` 时 `finally` 自动垂直撤离并平滑回零，绝不悬空卸力。
+
+### 6.3 V6 模块化解耦升级（`robot_core` + 可插拔识别 & 6-DoF 预测器）
+- **交互控制台**：[interactive_hover_console.py](file:///C:/Robotic/projects/grasp/03_inference_deploy/scripts/interactive_hover_console.py)（一键入口 [07_交互指令视觉悬停_msdk.bat](file:///C:/Robotic/workspaces/launchers/07_%E4%BA%A4%E4%BA%92%E6%8C%87%E4%BB%A4%E8%A7%86%E8%A7%89%E6%82%AC%E5%81%9C_msdk.bat)）已全面迁移至 Layer-1 `robot_core.RobotPlatform`，自动抓取委托底层 `bot.adaptive_grasp()`，支持 `move space` / `move park` / `move o` / `move a` 及慢速手动 `close`（`sg 5~300`，默认 `40`）；
+- **可插拔接口与热切换**：视觉识别 (`perception/BasePerceptionModel`) 与 6-DoF 抓取姿态预测 (`predictors/BaseGraspPredictor` + `GraspPose6D`) 已完全解耦，接入规范与指令速查详见 [INTERFACES.md](file:///C:/Robotic/projects/grasp/03_inference_deploy/INTERFACES.md)。
 
 ---
 

@@ -2,6 +2,12 @@
 
 本文件是 `C:\Robotic` 仓库的项目级常驻规则。任何在此目录或其子工作区中打开的 AI 对话，都必须严格遵守以下目录分工、环境隔离与安全规范。
 
+## 0. 三方协作入口
+
+处理 Robotic 的开发、复核或“继续”时，先读 [共享交接板](docs/HANDOFF.md)，再按卡号读 [路线图](docs/ROBOTIC_ROADMAP.md) 对应段落。每次接手重新读取磁盘，勿凭旧聊天推断状态。用户给出新方向时，接收方把影响后续工作的决定写一次到交接板，勿要求用户再转述。
+
+Antigravity 主开发，Codex 负责架构和独立复核。以交接板指定的下一位和范围为准，未轮到自己时只读核对，不抢写、不重复实现。明确指定的临时分工优先。当前以底座稳定和离线验证为先，暂缓新科研实验。交接板是项目记录，不构成启动真机、远程任务、外部发送或发布的授权。
+
 ## 1. 唯一机械臂主仓与 4 条业务线
 
 - **唯一主仓**：`C:\Robotic\`（Git 远端 `SeeGo-0806/Robotic`）。禁止在 `C:\AGY\Robotic\` 或其他位置再建机械臂副本。
@@ -11,7 +17,7 @@
 | :--- | :--- | :--- |
 | **Layer 1 跨机底层控制底座** | `packages/robot_core/`（无 UI、可 pip 安装；4 大硬件 Adapter + YAML 档案 + S 曲线 + 最小充分力压触力控） | **`msdk`**（纯数值/Mock 亦可在任意 Python/Linux 环境运行） |
 | **Layer 2** ① 实验室上位机 V5 | `apps/studio/`、`launch_studio.py`（薄可视化交互壳，复用 `robot_core`） | **`msdk`** (`C:\AGY\Miniconda3\envs\msdk\python.exe`) |
-| **Layer 3** ② 目标抓取 — 采图与真机部署 | `projects/grasp/01_data_collection/`、`projects/grasp/03_inference_deploy/`（直接调用 `robot_core`） | **`msdk`** |
+| **Layer 3** ② 目标抓取 — 采图与真机部署 | `projects/grasp/01_data_collection/`、`projects/grasp/03_inference_deploy/`（对接 `robot_core`，含可插拔 `perception/` 与 6-DoF `predictors/`，详见 `03_inference_deploy/INTERFACES.md`） | **`msdk`** |
 | ② 目标抓取 — 标注与模型训练 | `projects/grasp/02_model_training/` | **`grasp_train`** (`C:\AGY\Miniconda3\envs\grasp_train\python.exe`)；远程 Ubuntu 5070 Ti 用 `conda:train5070_yolo` |
 | ③ 原厂 SDK 与自建课程 | `tutorials/vendor_sdk/`、`tutorials/my_courses/` | **`msdk`** |
 | ④ 远程 5070 Ti 联机训练桥接 | `remote_train/` | 全局 **`zzz`** CLI（无需激活 Conda） |
@@ -30,7 +36,7 @@
 - 所有代码与配置文件必须使用纯英文无空格路径；共享安全配置唯一路径为 `C:\Robotic\hardware\configs\safety_limits.yaml`。
 - 数据集（`raw/`、`processed/`）、权重（`checkpoints/`、`models/`、`*.pt`、`*.onnx`）、运行日志（`runtime_logs/`）、原厂 SDK（`tutorials/vendor_sdk/`）和本机远程密钥（`remote_train/configs/*.local.yaml`）**严禁提交进 Git**。
 - 新建或修改 `.bat` 批处理脚本必须使用 **GBK (CP936) 编码 + CRLF (`\r\n`)**。
-- 每次完成数据采集、训练或部署迭代，同步更新 `C:\Robotic\docs\experiment_log.md`。
+- **文档同步铁律**：每次更改代码、接口、目录或配置后，必须同步更新对应的说明文件（如 `AGENTS.md`、`docs/WORKSPACE_MAP.md`、模块 `README.md` / `INTERFACES.md`、`PROJECT_LOG.md` 及 `docs/experiment_log.md`），确保文档与实际代码始终一致。
 
 ## 4. 远程 RTX 5070 (`ZZZ-RTX5070`) 联机训练规范（任何 AI 对话通用）
 
