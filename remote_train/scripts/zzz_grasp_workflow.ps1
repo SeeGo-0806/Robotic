@@ -36,12 +36,16 @@ if ($Action -eq "push-data") {
     if (-not (Test-Path -LiteralPath $ProcessedDir -PathType Container)) {
         throw "未找到数据集目录 $ProcessedDir"
     }
+    . "$PSScriptRoot\bridge_5070.ps1"
+    Connect-TrainingBridge
     & zzz dataset push $ProcessedDir --name $DatasetName
     if ($LASTEXITCODE -ne 0) { throw "数据集上传失败 (ExitCode=$LASTEXITCODE)" }
     return
 }
 
 if ($Action -eq "pull" -and -not $JobId) { throw "pull 需要 -JobId" }
+. "$PSScriptRoot\bridge_5070.ps1"
+Connect-TrainingBridge
 # 每次回传使用空目录，避免同名实验或上次失败残留参与部署。
 New-Item -ItemType Directory -Path $PullStagingDir -Force | Out-Null
 if ($Action -eq "submit") {

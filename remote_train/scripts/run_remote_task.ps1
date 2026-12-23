@@ -84,6 +84,8 @@ Write-Host "============================================================" -Foreg
 # 1. 联机前置体检（换 Wi-Fi 断线时第一时间友好提示）
 if (-not $DryRun) {
     Write-Host "[1/3] 正在检查 Ubuntu RTX 5070 联机状态..." -ForegroundColor Cyan
+    . "$PSScriptRoot\bridge_5070.ps1"
+    Connect-TrainingBridge
     # Windows PowerShell 5.1 将重定向的 stderr 包装为错误记录，保留退出码供下方诊断。
     $previousPreference = $ErrorActionPreference
     try {
@@ -98,7 +100,7 @@ if (-not $DryRun) {
         Write-Host "      原始返回: $($statusOut -join ' ')" -ForegroundColor DarkGray
         Write-Host ""
         Write-Host "  快速恢复 3 步（换 Wi-Fi / 电脑休眠唤醒 / Gullix 端口残留占用）：" -ForegroundColor Yellow
-        Write-Host "    1. 打开本机 Gullix 客户端 ->「设备」页重连 ZZZ#gullix_zzz" -ForegroundColor White
+        Write-Host "    1. 检查 Tailscale 两端是否在线，或在 Gullix 中重连 ZZZ#gullix_zzz" -ForegroundColor White
         Write-Host "    2. 在「服务」页确认 127.0.0.1:2222 与 127.0.0.1:8765 映射已开启（若提示端口被占用，运行 remote_train\scripts\recover_gullix_bridge.ps1 -RestartGullix -WaitReady）" -ForegroundColor White
         Write-Host "    3. 双击 workspaces\launchers\08_打开5070训练控制台_zzz.bat 复查" -ForegroundColor White
         exit 1

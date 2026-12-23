@@ -25,21 +25,22 @@ from shared.env_guard import require_env
 if __name__ == "__main__":
     require_env("msdk", task_name="真机 S 曲线柔顺缓启验收")
 
-from studio.calibration.mit_autotuner import evaluate_sweep_response
-from studio.core.safety_guard import SafetyGuard
-from studio.core.smooth_motion import (
+from robot_core.sweep_metrics import evaluate_sweep_response
+from robot_core.alicia_workspace import load_safety
+from robot_core.motion import (
     DEFAULT_FRICTION_RAMP_S,
     DEFAULT_MAX_ACCEL_RAD_S2,
     DEFAULT_MAX_JERK_RAD_S3,
     MultiAxisSCurveTrajectory,
     user_speed_to_rad_s,
 )
-from studio.drivers.real_robot_worker import RealRobotController, precise_wait_until, windows_high_res_timer
+from robot_core.alicia_controller import RealRobotController, precise_wait_until, windows_high_res_timer
+from robot_core.alicia_workspace import create_controller
 
 
 def main() -> int:
-    safety = SafetyGuard.load()
-    ctrl = RealRobotController(safety)
+    safety = load_safety()
+    ctrl = create_controller(safety)
     stop_flag = {"abort": False}
 
     def _on_sig(s, _f):

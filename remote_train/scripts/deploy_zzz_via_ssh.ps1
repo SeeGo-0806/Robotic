@@ -126,7 +126,7 @@ try {
 
     Write-Host "[3/4] 正在远端解压到 $RemoteDir 并规范化脚本换行符..." -ForegroundColor Cyan
     $unpackCmd = "set -euo pipefail; mkdir -p $RemoteDir; tar -xzf $remoteTar -C $RemoteDir; rm -f $remoteTar; sed -i 's/\r$//' $RemoteDir/deploy/*.sh; chmod +x $RemoteDir/deploy/install_ubuntu.sh; echo 'UNPACK_OK'"
-    & ssh $HostAlias $unpackCmd
+    & ssh -n -o BatchMode=yes -o ConnectTimeout=10 $HostAlias $unpackCmd
     if ($LASTEXITCODE -ne 0) {
         throw "远端解压失败。"
     }
@@ -139,7 +139,7 @@ try {
 
     Write-Host "[4/4] 正在远端执行 install_ubuntu.sh$installFlag ..." -ForegroundColor Cyan
     if ($UserService) {
-        & ssh $HostAlias "cd $RemoteDir && ./deploy/install_ubuntu.sh$installFlag"
+        & ssh -n -o BatchMode=yes -o ConnectTimeout=10 $HostAlias "cd $RemoteDir && ./deploy/install_ubuntu.sh$installFlag"
     } else {
         & ssh -t $HostAlias "cd $RemoteDir && ./deploy/install_ubuntu.sh$installFlag"
     }

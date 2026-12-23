@@ -1,39 +1,64 @@
-# Stage 5 真机两段式 Look-Again 视觉抓取部署配置
-# 关联标定文件：C:\Robotic\hardware\calibration\workbench_sim2real.yaml
-# 关联安全限位：C:\Robotic\hardware\configs\safety_limits.yaml
+# Stage 5/V6 真机模块化解耦视觉抓取部署配置
+# 关联底层整机档案：C:\Robotic\packages\robot_core\configs\profiles\alicia_m_d405_synria.yaml
+# 关联识别模型清单：C:\Robotic\projects\grasp\03_inference_deploy\configs\perception_profiles.yaml
+# 关联手眼标定文件：C:\Robotic\hardware\calibration\workbench_sim2real.yaml
+# 关联安全限位配置：C:\Robotic\hardware\configs\safety_limits.yaml
 
 robot:
+  profile: "alicia_m_d405_synria.yaml"    # 底层 robot_core 整机档案（换机只需换 YAML）
   port: "COM9"
   urdf_version: "v1_2"
   control_mode: "mit"
-  move_speed: 18.0                 # 首次调试严格低速 (safety_limits 默认 20)
-  descent_speed: 12.0              # 垂直下探更慢，防止轻碰冲击
-  # 高空全局扫描关节角 (deg)，确保腕部 D405 俯视覆盖整个工作区 (距桌约 32~38 cm)
-  scan_joints_deg: [0.0, -75.0, -65.0, 0.0, -40.0, 0.0]
+  move_speed: 20.0                         # 默认机械臂速度 (5~50，自动查 8 档 MIT 表)
+  descent_speed: 12.0                      # 垂直下探更慢，防止轻碰冲击
+  manual_gripper_speed: 40.0               # 手动 close/open 默认温和速度 (范围 5~300，越低越慢)
+  # 高空全局扫描关节角 (deg)，确保腕部 D405 俯视覆盖整个工作区
+  scan_joints_deg: [0.0, -55.0, -45.0, 0.0, -45.0, 0.0]
   # 放置区基座 3D 坐标 (m)：抓起后移动到这里放下
   place_xyz_m: [0.22, 0.18, 0.06]
   place_lift_z_m: 0.16
 
+# 可插拔视觉识别与 6-DoF 抓取姿态预测默认配置
+plugins:
+  perception_profiles_yaml: "C:/Robotic/projects/grasp/03_inference_deploy/configs/perception_profiles.yaml"
+  default_perception: "grasp_v1_yolo11s"   # 可填 perception_profiles.yaml 中的名字、models/ 下 .onnx 路径或 module:Class
+  default_predictor: "mask_depth_topdown"  # 默认俯抓预测器；未来可替换为自定义 6-DoF 预测器名或 module:Class
+  extra_predictors: []                     # 可选预注册外部预测器列表，如 ["predictors.my_6dof:MyPredictor"]
+
+# 兼容旧脚本字段（run_grasp_pipeline.py / hover_above_target.py）
 vision_model:
   onnx_path: "C:/Robotic/projects/grasp/03_inference_deploy/models/grasp_v1_yolo11s.onnx"
   meta_path: "C:/Robotic/projects/grasp/03_inference_deploy/models/grasp_v1_yolo11s_meta.json"
-  conf_threshold: 0.45
+  conf_threshold: 0.30
   iou_threshold: 0.45
-  target_classes: []               # 留空表示任意类别均可抓取；填 ["block"] 则只抓指定类
+  target_classes: []
 
 grasp_geometry:
-  mask_erode_px: 2                 # 腐蚀 2 像素消除 D405 双目边缘深度飞点
-  table_margin_m: 0.004            # 剔除距桌面 4 mm 以内的点，只保留物体本体点云
-  grasp_depth_from_top_m: 0.014    # 夹爪中心下探到物体顶面下方 14 mm 处夹紧
-  min_grasp_center_z_m: 0.015      # 与 safety_limits.yaml grasp_center_z_min_m 强一致
-  hover_look_again_height_m: 0.14  # 两段式精瞄悬停高度（距物体顶面 14 cm）
-  pre_grasp_clearance_m: 0.08      # 下探前预对齐高度（距物体顶面 8 cm）
-  lift_height_m: 0.14              # 抓起后安全抬升高度
-  # 夹爪几何参数（Alicia-M 标准版夹爪最大开合约 50 mm）
-  max_grasp_width_mm: 46.0         # 超过 46 mm 拒绝抓取防卡死
+  mask_erode_px: 2                         # 腐蚀 2 像素消除 D405 双目边缘深度飞点
+  table_margin_m: 0.004                    # 剔除距桌面 4 mm 以内的点，只保留物体本体点云
+  grasp_depth_from_top_m: 0.014            # 夹爪中心下探到物体顶面下方 14 mm 处夹紧
+  min_grasp_center_z_m: 0.015              # 与 safety_limits.yaml grasp_center_z_min_m 强一致
+  hover_look_again_height_m: 0.14          # 两段式精瞄悬停高度（距物体顶面 14 cm）
+  pre_grasp_clearance_m: 0.07              # 沿接近轴退避的预抓取距离（7 cm）
+  lift_height_m: 0.14                      # 抓起后安全抬升高度
+  # 夹爪几何参数（实测标准版夹爪最大物理开度 70 mm，留 2 mm 余量设为 68 mm）
+  max_grasp_width_mm: 68.0                 # 超过 68 mm 拒绝抓取防堵转
   min_grasp_width_mm: 5.0
-  gripper_open_val: 850            # 预张开值 (0~1000)
-  gripper_close_val: 180           # 闭合抓取目标值（可按实际物体软硬微调）
+  gripper_open_val: 950                    # 预张开值 (0~1000)
+  gripper_close_val: 180                   # 手动 close 无参时的温和目标闭合值
+  safe_move_default_z_m: 0.12              # move space / move a x y 缺省 Z 时的默认安全离桌高度 (12 cm)
   # URDF 精确固定结构偏置：tool0 在 link6 +Z=0.150m，grasp_center 在 link6 +Z=0.122m
   link6_to_tool0_z_m: 0.150
   link6_to_grasp_center_z_m: 0.122
+
+camera:
+  width: 1280                              # D405 原生 HD 720p 高清流（覆盖默认 profile 的 640x480）
+  height: 720
+  fps: 30
+
+# 压触力控参数已统一收口至底层 Layer 1 (C:\Robotic\hardware\calibration\tactile_grasp_profile.yaml)
+# 本层仅保留开关与连接配置，不在应用层重复编写力控闭环！
+tactile_grasp:
+  enabled: true
+  auto_probe: true
+  baudrate: 4000000

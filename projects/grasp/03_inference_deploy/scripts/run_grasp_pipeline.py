@@ -1,17 +1,26 @@
 """
-run_grasp_pipeline.py — Stage 5：YOLO11-Seg (ONNX) + D405 + Alicia-M 两段式 Look-Again 实物抓取部署脚本
+run_grasp_pipeline.py — Stage 5 视觉抓取离线回放/合成预览入口（真机执行已硬阻断）
 
-安全设计铁律（严格遵循 safety_limits.yaml 与 physical_robot_safety.md）：
-    1. **默认 `--dry-run` 只读预览模式**：不加 `--execute` 绝对不会移动真机！只跑推理、可视化掩码和 3D 抓取坐标并核验安全边界；
-    2. **纯 NumPy + OpenCV 解码 ONNX**：在 `msdk` 环境下仅需 `onnxruntime`（无需重装 PyTorch/ultralytics 破坏环境）；
-    3. **防掉臂与异常撤离**：`--execute` 模式下注册 `SIGINT/SIGTERM` 与 `try/finally`，任何中断均先垂直抬升再平滑回零，绝不悬空卸力；
-    4. **两段式 Look-Again 闭环**：高空扫描位粗定位 -> 飞到物体正上方 14 cm 悬停二次精瞄 -> 垂直慢速下探抓取 -> 移至放置区放下 -> 回扫描位。
+安全边界说明（060/061 入口整改）：
+    1. **禁止直发原厂 SDK 与隐式连接设备**：旧版 Stage 5 绕过统一控制器直接调用
+       `alicia_m_sdk` / `pyrealsense2`，且在真机尚未完成控制器接入与独立验收前存在
+       越权执行与中断自动张爪/回零风险。本文件已彻底移除原厂 SDK 与相机直连代码；
+    2. **`--execute` 硬阻断（退出码 4）**：任何 `--execute` 请求在硬件、模型或数据
+       初始化前立即明确拒绝，不扫描/不连接串口与相机，不下发任何运动或夹爪指令；
+    3. **严格参数防护**：禁用 `argparse` 缩写（`allow_abbrev=False`），`--dry-run` 与
+       `--execute` 互斥，拒绝 `--port` / `--onnx` 误用与 `--replay-trial` / `--synthetic-case` 冲突；
+    4. **中断零动作**：信号处理仅置中止标志并在 `finally` 恢复原处理器，严禁在异常或
+       退出路径触发张爪、回零或任何自动机械臂运动；
+    5. **诚实离线预览**：默认 `--dry-run` 仅复用已验收的 P1 只读回放链（`ReplayBackend` +
+       `FrozenDetection` + `offline_location.locate` + `estimate_grasp_from_mask`），支持
+       内置合成样本（`--synthetic-case`）或已提交的 P1 离线试验目录（`--replay-trial`），
+       不代表真机实测通过。
 
 运行方式：
-    - 1. 先跑乾跑预览（验证真机画面检出与 3D 坐标）：
+    - 1. 默认内置 P1 合成样本离线预览（零硬件、无头安全）：
          python projects/grasp/03_inference_deploy/scripts/run_grasp_pipeline.py --dry-run
-    - 2. 确认坐标、抓取宽度与高度 100% 合理后，执行单次实物抓取：
-         python projects/grasp/03_inference_deploy/scripts/run_grasp_pipeline.py --execute --target block
+    - 2. 回放已提交的 P1 离线试验目录并保存可视化预览图：
+         python projects/grasp/03_inference_deploy/scripts/run_grasp_pipeline.py --dry-run --replay-trial runtime_logs/runs/<exp>/normal --save-vis runtime_logs/preview.png
 """
 
 from __future__ import annotations
@@ -20,16 +29,18 @@ import argparse
 import json
 import signal
 import sys
-import time
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
-import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-for _p in (str(REPO_ROOT), str(REPO_ROOT / "apps"), str(Path(__file__).resolve().parent)):
+DEPLOY_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = Path(__file__).resolve().parent
+ROBOT_CORE_DIR = REPO_ROOT / "packages" / "robot_core"
+for _p in (str(REPO_ROOT), str(ROBOT_CORE_DIR), str(DEPLOY_ROOT), str(SCRIPTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -41,8 +52,15 @@ from grasp_pose_estimator import (
     tool0_to_link6,
 )
 
-DEPLOY_CFG_PATH = REPO_ROOT / "projects" / "grasp" / "03_inference_deploy" / "configs" / "grasp_deploy_config.yaml"
+DEPLOY_CFG_PATH = DEPLOY_ROOT / "configs" / "grasp_deploy_config.yaml"
 SAFETY_YAML_PATH = REPO_ROOT / "hardware" / "configs" / "safety_limits.yaml"
+
+EXIT_OK = 0
+EXIT_ARG_ERROR = 2
+EXIT_PREVIEW_FAILED = 3
+EXIT_EXECUTE_BLOCKED = 4
+
+SYNTHETIC_CASES = ("normal", "no_depth", "no_pose", "no_target", "operator", "stale")
 
 
 def letterbox_rgb(img: np.ndarray, new_shape: int = 640) -> Tuple[np.ndarray, float, Tuple[int, int]]:
@@ -57,7 +75,7 @@ def letterbox_rgb(img: np.ndarray, new_shape: int = 640) -> Tuple[np.ndarray, fl
 
 
 class Yolo11SegOnnxRunner:
-    """轻量级 YOLO11-Seg ONNX 推理器（可在 msdk 环境直接用 onnxruntime 或 cv2.dnn 跑，零 PyTorch 冲突）。"""
+    """轻量级 YOLO11-Seg ONNX 推理辅助类（保留供离线/独立推理复用，不在 Stage 5 入口隐式启用）。"""
 
     def __init__(self, onnx_path: Path, meta_path: Optional[Path] = None, conf_th: float = 0.45, iou_th: float = 0.45) -> None:
         if not onnx_path.exists():
@@ -121,18 +139,15 @@ class Yolo11SegOnnxRunner:
         proto_flat = proto.reshape(nm, -1)
         results: List[Dict[str, Any]] = []
         for i in np.asarray(idxs).ravel():
-            # 解码实例原型掩码：sigmoid(coeff @ proto) -> 还原回原图尺寸 -> 框内裁剪
             m_logits = (mask_coeffs[i] @ proto_flat).reshape(mh, mw)
             m_prob = 1.0 / (1.0 + np.exp(-np.clip(m_logits, -30.0, 30.0)))
             m_lb = cv2.resize(m_prob, (self.imgsz, self.imgsz), interpolation=cv2.INTER_LINEAR)
 
-            # 仅保留检测框内区域，消除跨框干扰
             bx1, by1 = int(max(0, np.floor(x1[i]))), int(max(0, np.floor(y1[i])))
             bx2, by2 = int(min(self.imgsz, np.ceil(x2[i]))), int(min(self.imgsz, np.ceil(y2[i])))
             crop_mask = np.zeros_like(m_lb, dtype=np.uint8)
             crop_mask[by1:by2, bx1:bx2] = (m_lb[by1:by2, bx1:bx2] >= 0.5).astype(np.uint8)
 
-            # 去掉 letterbox 灰边并缩回原始 RGB 分辨率
             unpad = crop_mask[dh : self.imgsz - dh, dw : self.imgsz - dw]
             full_mask = cv2.resize(unpad, (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
 
@@ -174,194 +189,403 @@ def draw_candidates(rgb: np.ndarray, detections: List[Dict[str, Any]], candidate
     return vis
 
 
-def run_pipeline(args: argparse.Namespace) -> None:
-    import alicia_m_sdk
-    import pyrealsense2 as rs
-
-    deploy_cfg = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
-    safety_cfg = yaml.safe_load(SAFETY_YAML_PATH.read_text(encoding="utf-8")) or {}
-    calib_ctx = load_calibration_context()
-    if not calib_ctx["calibrated"]:
-        print("[WARNING] workbench_sim2real.yaml 显示尚未完成手眼标定，抓取可能存在较大偏差！")
-
-    vm = deploy_cfg["vision_model"]
-    runner = Yolo11SegOnnxRunner(
-        onnx_path=Path(args.onnx or vm["onnx_path"]),
-        meta_path=Path(vm["meta_path"]),
-        conf_th=float(vm.get("conf_threshold", 0.45)),
-        iou_th=float(vm.get("iou_threshold", 0.45)),
+def build_argparser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Stage 5: 视觉抓取离线回放/合成预览入口（默认 --dry-run 严格离线，不连接相机或串口；"
+            "--execute 真机执行已硬阻断，退出码 4）"
+        ),
+        allow_abbrev=False,
     )
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="严格离线只读预览/回放模式（默认；严禁连接相机或串口，不下发任何硬件指令）",
+    )
+    mode_group.add_argument(
+        "--execute",
+        action="store_true",
+        help="真机执行请求（Stage 5 绕过控制器且真机未验收，将在任何硬件初始化前明确拒绝，退出码 4）",
+    )
+    parser.add_argument(
+        "--replay-trial",
+        type=str,
+        default="",
+        help="已提交的 P1 离线回放试验目录（需含 COMMITTED 标记及 SHA-256 校验通过）",
+    )
+    parser.add_argument(
+        "--synthetic-case",
+        type=str,
+        default=None,
+        choices=SYNTHETIC_CASES,
+        help="内置 P1 合成离线样本名（未指定 --replay-trial 时生效，默认 normal）",
+    )
+    parser.add_argument("--target", type=str, default="", help="过滤指定目标类别名（如 block）")
+    parser.add_argument("--save-vis", type=str, default="", help="可选：保存离线预览标注图到指定路径")
+    parser.add_argument("--show", action="store_true", help="可选：交互弹窗显示离线预览图（默认无头不弹窗）")
+    parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结构化离线预览结果")
+    parser.add_argument("--port", type=str, default="", help="已禁用：离线预览不允许指定真机串口")
+    parser.add_argument("--onnx", type=str, default="", help="已禁用：当前离线预览使用 P1 冻结掩码回放，不虚报在线 ONNX 推理")
+    parser.add_argument("--config", type=str, default=str(DEPLOY_CFG_PATH), help="保留配置路径参数（不触发硬件初始化）")
+    return parser
 
-    robot_cfg = deploy_cfg["robot"]
-    geom_cfg = deploy_cfg["grasp_geometry"]
-    real_safe = safety_cfg.get("real_robot_safety", {})
-    mit_kp = list(real_safe.get("mit_kp_per_joint_default", [120.0] * 7))
-    mit_kd = list(real_safe.get("mit_kd_per_joint_default", [2.0] * 7))
-    zero_7 = [0.0] * 7
-    move_speed = min(float(robot_cfg.get("move_speed", 18.0)), float(real_safe.get("max_speed", 35.0)))
-    descent_speed = min(float(robot_cfg.get("descent_speed", 12.0)), move_speed)
 
-    # 启动 D405
-    pipeline = rs.pipeline()
-    rs_cfg = rs.config()
-    rs_cfg.enable_stream(rs.stream.color, 640, 480, rs.format.rgb8, 30)
-    rs_cfg.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
-    profile = pipeline.start(rs_cfg)
-    align = rs.align(rs.stream.color)
-    depth_scale = float(profile.get_device().first_depth_sensor().get_depth_scale())
-    rs_intr = profile.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
-    intr = {"fx": rs_intr.fx, "fy": rs_intr.fy, "cx": rs_intr.ppx, "cy": rs_intr.ppy}
+def validate_stage5_args(args: argparse.Namespace) -> Tuple[int, Optional[str]]:
+    """
+    在任何硬件、相机、模型或数据加载前完成参数互斥与真机执行硬阻断校验。
+    返回 `(exit_code, error_message)`；`exit_code == 0` 表示通过校验。
+    """
+    dry_run = bool(getattr(args, "dry_run", False))
+    execute = bool(getattr(args, "execute", False))
+    if dry_run and execute:
+        return (
+            EXIT_ARG_ERROR,
+            "[STAGE5 ARG ERROR] 参数冲突：--dry-run 与 --execute 严格互斥，已拒绝启动。",
+        )
+    if execute:
+        return (
+            EXIT_EXECUTE_BLOCKED,
+            "[STAGE5 EXECUTE BLOCKED] 已在任何硬件初始化前拒绝 --execute 真机执行请求：\n"
+            "  - 旧版 Stage 5 绕过统一控制器直发 SDK 指令，且真机抓取尚未通过独立验收；\n"
+            "  - 禁止隐式设备连接、禁止直发运动/夹爪命令、禁止中断/退出自动张爪回零；\n"
+            "  - 当前入口仅允许使用默认 --dry-run 离线回放或内置合成预览。",
+        )
 
-    # 连接真机（dry-run 用只读模式；execute 才初始化 MIT 控制）
-    port = args.port or robot_cfg.get("port", "COM9")
-    robot = alicia_m_sdk.create_robot(port=port, sync_control_mode=bool(args.execute))
+    port = str(getattr(args, "port", "") or "").strip()
+    if port:
+        return (
+            EXIT_ARG_ERROR,
+            f"[STAGE5 ARG ERROR] 当前入口仅支持严格离线预览，禁止指定真机串口 --port={port!r}，不会连接任何设备。",
+        )
+
+    onnx = str(getattr(args, "onnx", "") or "").strip()
+    if onnx:
+        return (
+            EXIT_ARG_ERROR,
+            "[STAGE5 ARG ERROR] 当前 Stage 5 离线预览接入现有 P1 冻结掩码回放，"
+            "未启用实时 ONNX 推理预览，拒绝 --onnx 以避免虚报功能。",
+        )
+
+    replay_trial = str(getattr(args, "replay_trial", "") or "").strip()
+    synthetic_case = getattr(args, "synthetic_case", None)
+    if replay_trial and synthetic_case is not None:
+        return (
+            EXIT_ARG_ERROR,
+            "[STAGE5 ARG ERROR] 参数冲突：--replay-trial 与 --synthetic-case 不能同时指定。",
+        )
+    if synthetic_case is not None and synthetic_case not in SYNTHETIC_CASES:
+        return (
+            EXIT_ARG_ERROR,
+            f"[STAGE5 ARG ERROR] 未知合成样本 --synthetic-case={synthetic_case!r}，可选: {SYNTHETIC_CASES}",
+        )
+    return EXIT_OK, None
+
+
+def _candidate_to_summary(cand: GraspCandidate) -> Dict[str, Any]:
+    return {
+        "class_name": cand.class_name,
+        "confidence": round(float(cand.confidence), 4),
+        "x_m": round(float(cand.x_m), 6),
+        "y_m": round(float(cand.y_m), 6),
+        "z_top_m": round(float(cand.z_top_m), 6),
+        "z_grasp_m": round(float(cand.z_grasp_m), 6),
+        "width_mm": round(float(cand.width_mm), 3),
+        "length_mm": round(float(cand.length_mm), 3),
+        "yaw_deg": round(float(np.rad2deg(cand.yaw_rad)), 3),
+        "n_points": int(cand.n_points),
+        "is_feasible": bool(cand.is_feasible),
+        "reject_reason": str(cand.reject_reason),
+    }
+
+
+def evaluate_offline_preview(
+    args: argparse.Namespace,
+    *,
+    abort_event: Optional[threading.Event] = None,
+) -> Tuple[int, Dict[str, Any]]:
+    """
+    执行严格离线预览/回放（零硬件、零串口、零相机、零自动运动）。
+    返回 `(exit_code, result_dict)`。
+    """
+    code, err_msg = validate_stage5_args(args)
+    if code != EXIT_OK:
+        return code, {
+            "mode": "execute_blocked" if code == EXIT_EXECUTE_BLOCKED else "arg_error",
+            "status": "rejected",
+            "step": "admission",
+            "reason": err_msg or "rejected",
+            "hardware_touched": False,
+            "real_execution_allowed": False,
+        }
+
     abort_flag = {"triggered": False}
+    prev_handlers: Dict[int, Any] = {}
+    is_main = threading.current_thread() is threading.main_thread()
 
     def _on_signal(signum, frame):
         abort_flag["triggered"] = True
 
-    signal.signal(signal.SIGINT, _on_signal)
-    signal.signal(signal.SIGTERM, _on_signal)
+    def _aborted() -> bool:
+        return bool(abort_flag["triggered"] or (abort_event is not None and abort_event.is_set()))
 
-    def grab_rgb_depth() -> Tuple[np.ndarray, np.ndarray]:
-        for _ in range(5):
-            frames = pipeline.wait_for_frames(timeout_ms=3000)
-            aligned = align.process(frames)
-            c, d = aligned.get_color_frame(), aligned.get_depth_frame()
-            if c and d:
-                return np.asanyarray(c.get_data()), np.asanyarray(d.get_data()).astype(np.float32) * depth_scale
-        raise RuntimeError("D405 取帧超时")
-
-    def detect_best_candidate() -> Tuple[Optional[GraspCandidate], np.ndarray]:
-        rgb, depth_m = grab_rgb_depth()
-        pose = robot.get_pose()
-        if pose is None:
-            raise RuntimeError("读取机械臂 FK 失败")
-        T_base_link6 = tool0_to_link6(pose["transform"], link6_to_tool0_z_m=float(geom_cfg.get("link6_to_tool0_z_m", 0.150)))
-        dets = runner.predict(rgb)
-        target_filter = [args.target] if args.target else list(vm.get("target_classes") or [])
-        if target_filter:
-            dets = [d for d in dets if d["class_name"] in target_filter]
-        cands = [
-            estimate_grasp_from_mask(d["mask"], depth_m, intr, T_base_link6, calib_ctx, geom_cfg, d["class_name"], d["confidence"])
-            for d in dets
-        ]
-        vis = draw_candidates(rgb, dets, cands)
-        feasible = [c for c in cands if c.is_feasible]
-        return (feasible[0] if feasible else None), vis
+    if is_main:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                prev_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _on_signal)
+            except (ValueError, OSError):
+                pass
 
     try:
-        if not args.execute:
-            print("=== DRY-RUN 只读预览模式（按 q 退出，不会发送任何运动指令）===")
-            win = "Stage 5 Dry-Run: YOLO11-Seg + 3D Grasp Preview (q=Quit)"
-            cv2.namedWindow(win, cv2.WINDOW_NORMAL)
-            while not abort_flag["triggered"]:
-                cand, vis = detect_best_candidate()
-                cv2.imshow(win, cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
-                if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
-                    break
-            return
+        if _aborted():
+            return EXIT_PREVIEW_FAILED, {
+                "mode": "dry_run_offline",
+                "source": "aborted_before_load",
+                "status": "interrupted",
+                "step": "before_preview",
+                "reason": "operator_interrupt",
+                "hardware_touched": False,
+                "real_execution_allowed": False,
+                "candidates": [],
+                "feasible_count": 0,
+            }
 
-        # === EXECUTE 真机两段式 Look-Again 闭环 ===
-        print("=== EXECUTE 模式：启动 MIT 平滑预热与两段式 Look-Again 抓取 ===")
-        if robot.control_mode.value == "mit":
-            robot.initialize_mit_gains(kp=mit_kp, kd=mit_kd, torque=zero_7, vel_ref=zero_7)
+        from location_record import read_trial
+        from offline_location import TimingPolicy, locate
+        from replay_backend import FrozenDetection, ReplayBackend
+        from verify_location_records import sample as sample_p1_case
 
-        # 1. 前往高空扫描位
-        scan_joints = robot_cfg["scan_joints_deg"]
-        robot.set_robot_state(
-            target_joints=scan_joints,
-            gripper_value=int(geom_cfg.get("gripper_open_val", 850)),
-            joint_format="deg",
-            speed=move_speed,
-            wait_for_completion=True,
-            kp=mit_kp,
-            kd=mit_kd,
-            torque=zero_7,
-            vel_ref=zero_7,
-        )
-        time.sleep(0.4)
-
-        # 2. 高空初定位
-        c1, _ = detect_best_candidate()
-        if c1 is None:
-            print("高空扫描未发现可抓取目标，安全结束。")
-            return
-        print(f"[Look-1 高空初定位] {c1.class_name}: ({c1.x_m:.3f}, {c1.y_m:.3f}, z_top={c1.z_top_m:.3f})m, width={c1.width_mm:.1f}mm")
-
-        # 3. 飞到目标正上方 14 cm 悬停二次精瞄 (Look-Again)
-        hover_z = c1.z_top_m + float(geom_cfg.get("hover_look_again_height_m", 0.14))
-        T_hover = build_topdown_tool0_pose(c1.x_m, c1.y_m, hover_z, c1.yaw_rad)
-        res = robot.set_pose(T_hover, method="dls", execute=True, speed=move_speed)
-        if not res.get("success"):
-            print("! Look-Again 悬停位 IK 未收敛，中止本次抓取。")
-            return
-        time.sleep(0.4)
-
-        c2, _ = detect_best_candidate()
-        final_c = c2 if c2 is not None else c1
-        print(
-            f"[Look-2 近距精瞄] {final_c.class_name}: ({final_c.x_m:.4f}, {final_c.y_m:.4f}, z_grasp={final_c.z_grasp_m:.4f})m, "
-            f"width={final_c.width_mm:.1f}mm, yaw={np.rad2deg(final_c.yaw_rad):.1f}°"
-        )
-
-        # 4. 预抓取位 -> 垂直慢速下探 -> 闭合夹爪 -> 垂直抬升
-        pre_z = final_c.z_top_m + float(geom_cfg.get("pre_grasp_clearance_m", 0.08))
-        T_pre = build_topdown_tool0_pose(final_c.x_m, final_c.y_m, pre_z, final_c.yaw_rad)
-        if not robot.set_pose(T_pre, method="dls", execute=True, speed=move_speed).get("success"):
-            print("! 预抓取位 IK 失败，中止。")
-            return
-        if not robot.set_pose(final_c.T_base_tool0_grasp, method="dls", execute=True, speed=descent_speed).get("success"):
-            print("! 下探抓取位 IK 失败，中止。")
-            return
-
-        robot.set_gripper_target(value=int(geom_cfg.get("gripper_close_val", 180)), wait_for_completion=True)
-        time.sleep(0.35)
-
-        lift_z = max(pre_z, final_c.z_top_m + float(geom_cfg.get("lift_height_m", 0.14)))
-        T_lift = build_topdown_tool0_pose(final_c.x_m, final_c.y_m, lift_z, final_c.yaw_rad)
-        robot.set_pose(T_lift, method="dls", execute=True, speed=move_speed)
-
-        # 5. 移至放置区放下
-        px, py, pz = robot_cfg["place_xyz_m"]
-        p_lift_z = float(robot_cfg.get("place_lift_z_m", 0.16))
-        robot.set_pose(build_topdown_tool0_pose(px, py, p_lift_z, 0.0), method="dls", execute=True, speed=move_speed)
-        robot.set_pose(build_topdown_tool0_pose(px, py, pz, 0.0), method="dls", execute=True, speed=descent_speed)
-        robot.set_gripper_target(value=int(geom_cfg.get("gripper_open_val", 850)), wait_for_completion=True)
-        time.sleep(0.25)
-        robot.set_pose(build_topdown_tool0_pose(px, py, p_lift_z, 0.0), method="dls", execute=True, speed=move_speed)
-        print("✓ 本次两段式 Look-Again 实物抓取与放置完成！")
-
-    finally:
-        # 防掉臂铁律：execute 模式下无论成功或异常中断，务必安全抬离并平滑回零后再断开
-        if args.execute:
+        replay_trial_raw = str(getattr(args, "replay_trial", "") or "").strip()
+        if replay_trial_raw:
+            trial_dir = Path(replay_trial_raw).resolve()
+            source_label = f"p1_committed_trial:{trial_dir}"
             try:
-                robot.set_gripper_target("open", wait_for_completion=False)
-                robot.go_home(speed=15)
+                _, cfg, arrays, _, _ = read_trial(trial_dir)
             except Exception as exc:
-                print(f"[WARN] 安全回零异常: {exc}")
-        pipeline.stop()
-        robot.disconnect()
-        cv2.destroyAllWindows()
+                return EXIT_PREVIEW_FAILED, {
+                    "mode": "dry_run_offline",
+                    "source": source_label,
+                    "status": "failed",
+                    "step": "load_replay_trial",
+                    "reason": f"离线回放目录校验失败: {exc}",
+                    "hardware_touched": False,
+                    "real_execution_allowed": False,
+                    "candidates": [],
+                    "feasible_count": 0,
+                }
+        else:
+            case_name = getattr(args, "synthetic_case", None) or "normal"
+            source_label = f"p1_synthetic:{case_name}"
+            cfg, arrays = sample_p1_case(case_name)
+
+        if _aborted() or cfg.get("interrupt"):
+            return EXIT_PREVIEW_FAILED, {
+                "mode": "dry_run_offline",
+                "source": source_label,
+                "status": "interrupted",
+                "step": "before_location",
+                "reason": "operator_interrupt",
+                "hardware_touched": False,
+                "real_execution_allowed": False,
+                "candidates": [],
+                "feasible_count": 0,
+            }
+
+        backend = ReplayBackend(cfg, arrays)
+        snap = backend.get_snapshot()
+        binding = cfg["binding"]
+        cam_key = str(binding.get("camera") or "wrist")
+        cam = snap.cameras.get(cam_key)
+        if cam is None:
+            return EXIT_PREVIEW_FAILED, {
+                "mode": "dry_run_offline",
+                "source": source_label,
+                "status": "failed",
+                "step": "observation",
+                "reason": f"missing_camera:{cam_key}",
+                "hardware_touched": False,
+                "real_execution_allowed": False,
+                "candidates": [],
+                "feasible_count": 0,
+            }
+
+        intr = cam.intrinsics.to_dict()
+        detections = FrozenDetection(cfg, arrays["mask"]).predict(cam.rgb, cam.depth_m, intr)
+        target_filter = str(getattr(args, "target", "") or "").strip()
+        if target_filter:
+            detections = [d for d in detections if d.class_name == target_filter]
+        if not detections:
+            return EXIT_PREVIEW_FAILED, {
+                "mode": "dry_run_offline",
+                "source": source_label,
+                "status": "failed",
+                "step": "detection",
+                "reason": "no_target",
+                "hardware_touched": False,
+                "real_execution_allowed": False,
+                "candidates": [],
+                "feasible_count": 0,
+            }
+
+        try:
+            surface_pt = locate(
+                snap,
+                binding,
+                cfg["frame"],
+                TimingPolicy(**cfg["policy"]),
+                cfg["now_s"],
+                cfg["pixel"],
+            )
+        except ValueError as exc:
+            return EXIT_PREVIEW_FAILED, {
+                "mode": "dry_run_offline",
+                "source": source_label,
+                "status": "failed",
+                "step": "geometry_gate",
+                "reason": str(exc),
+                "hardware_touched": False,
+                "real_execution_allowed": False,
+                "candidates": [],
+                "feasible_count": 0,
+            }
+
+        T_base_link6 = np.asarray(cfg["frame"]["T_base_link6"], dtype=np.float64)
+        calib_ctx = dict(
+            cfg["calibration"],
+            T_link6_cam_cv=np.asarray(binding["T_link6_cam_cv"], dtype=np.float64),
+        )
+        geom_cfg = dict(cfg["geometry"])
+
+        det_dicts: List[Dict[str, Any]] = []
+        candidates: List[GraspCandidate] = []
+        for d in detections:
+            det_dicts.append(
+                {
+                    "class_id": int(d.class_id),
+                    "class_name": str(d.class_name),
+                    "confidence": float(d.confidence),
+                    "bbox_xyxy": [int(v) for v in d.bbox_xyxy],
+                    "mask": d.mask,
+                }
+            )
+            candidates.append(
+                estimate_grasp_from_mask(
+                    d.mask,
+                    cam.depth_m,
+                    intr,
+                    T_base_link6,
+                    calib_ctx,
+                    geom_cfg,
+                    class_name=d.class_name,
+                    confidence=d.confidence,
+                )
+            )
+
+        vis = draw_candidates(cam.rgb, det_dicts, candidates)
+        saved_vis_path = ""
+        save_vis_raw = str(getattr(args, "save_vis", "") or "").strip()
+        if save_vis_raw and not _aborted():
+            out_path = Path(save_vis_raw)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            ext = out_path.suffix if out_path.suffix else ".png"
+            ok_enc, enc_buf = cv2.imencode(ext, cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
+            if not ok_enc:
+                raise RuntimeError(f"编码离线预览图失败: {out_path}")
+            out_path.write_bytes(enc_buf.tobytes())
+            saved_vis_path = str(out_path)
+
+        if bool(getattr(args, "show", False)) and not _aborted():
+            win = "Stage 5 Offline Replay Preview (Read-Only, No Hardware)"
+            cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+            cv2.imshow(win, cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
+            cv2.waitKey(0)
+            cv2.destroyAllWindows()
+
+        if _aborted():
+            return EXIT_PREVIEW_FAILED, {
+                "mode": "dry_run_offline",
+                "source": source_label,
+                "status": "interrupted",
+                "step": "after_preview",
+                "reason": "operator_interrupt",
+                "hardware_touched": False,
+                "real_execution_allowed": False,
+                "surface_m": [round(float(x), 6) for x in surface_pt],
+                "candidates": [_candidate_to_summary(c) for c in candidates],
+                "feasible_count": sum(1 for c in candidates if c.is_feasible),
+                "saved_vis_path": saved_vis_path,
+            }
+
+        feasible = [c for c in candidates if c.is_feasible]
+        status = "success" if feasible else "abstained"
+        exit_code = EXIT_OK if feasible else EXIT_PREVIEW_FAILED
+        return exit_code, {
+            "mode": "dry_run_offline",
+            "source": source_label,
+            "status": status,
+            "step": "offline_grasp_preview",
+            "reason": None if feasible else "no_feasible_candidate",
+            "hardware_touched": False,
+            "real_execution_allowed": False,
+            "surface_m": [round(float(x), 6) for x in surface_pt],
+            "candidates": [_candidate_to_summary(c) for c in candidates],
+            "feasible_count": len(feasible),
+            "saved_vis_path": saved_vis_path,
+        }
+    finally:
+        # 严格禁止在退出或异常路径触发任何张爪、回零或设备控制；仅恢复信号处理器。
+        if is_main:
+            for sig, prev in prev_handlers.items():
+                try:
+                    signal.signal(sig, prev)
+                except (ValueError, OSError):
+                    pass
 
 
-def main() -> None:
+def run_pipeline(
+    args: argparse.Namespace,
+    *,
+    abort_event: Optional[threading.Event] = None,
+) -> int:
+    exit_code, result = evaluate_offline_preview(args, abort_event=abort_event)
+    if bool(getattr(args, "json", False)):
+        stream = sys.stdout if exit_code == EXIT_OK else sys.stderr
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True), file=stream)
+        return exit_code
+
+    if exit_code in (EXIT_ARG_ERROR, EXIT_EXECUTE_BLOCKED):
+        print(result["reason"], file=sys.stderr)
+        return exit_code
+
+    print("=== Stage 5 严格离线预览/回放模式（零硬件连接，不替代真机验收）===")
+    print(f"数据源        : {result.get('source')}")
+    print(f"状态          : {result.get('status')} (step={result.get('step')}, reason={result.get('reason')})")
+    if "surface_m" in result:
+        print(f"表面定位 (m)  : {result['surface_m']}")
+    for idx, c in enumerate(result.get("candidates") or [], start=1):
+        flag = "OK" if c["is_feasible"] else f"REJECT({c['reject_reason']})"
+        print(
+            f"  [{idx}] {c['class_name']} conf={c['confidence']:.2f} "
+            f"pos=({c['x_m']*1000:.1f},{c['y_m']*1000:.1f},{c['z_grasp_m']*1000:.1f})mm "
+            f"w={c['width_mm']:.1f}mm yaw={c['yaw_deg']:.1f}deg -> {flag}"
+        )
+    if result.get("saved_vis_path"):
+        print(f"预览图已保存  : {result['saved_vis_path']}")
+    return exit_code
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
     import os
     from shared.env_guard import prepare_runtime_logs_dir, require_env
 
-    require_env("msdk", task_name="真机两段式视觉抓取部署")
+    require_env("msdk", task_name="Stage 5 视觉抓取离线回放/合成预览")
     os.chdir(prepare_runtime_logs_dir())
 
-    parser = argparse.ArgumentParser(description="Stage 5: YOLO11-Seg + D405 两段式 Look-Again 视觉抓取部署")
-    parser.add_argument("--execute", action="store_true", help="显式开启真机运动执行（不加则默认安全只读 --dry-run）")
-    parser.add_argument("--dry-run", action="store_true", help="仅画面预览与 3D 抓取位姿安全核验（默认）")
-    parser.add_argument("--port", type=str, default="", help="覆盖真机串口号（默认 COM9）")
-    parser.add_argument("--onnx", type=str, default="", help="覆盖 ONNX 权重路径")
-    parser.add_argument("--target", type=str, default="", help="指定抓取类别名（如 block / pen / cap）")
-    parser.add_argument("--config", type=str, default=str(DEPLOY_CFG_PATH))
-    args = parser.parse_args()
-    run_pipeline(args)
+    parser = build_argparser()
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    return run_pipeline(args)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

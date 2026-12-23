@@ -43,7 +43,8 @@ if __name__ == "__main__":
 from studio.calibration.dynamics_sysid import DynamicsProfileManager, DynamicsSysIDRunner
 from studio.calibration.mit_autotuner import MitAutoTuner
 from studio.core.safety_guard import SafetyGuard
-from studio.drivers.real_robot_worker import RealRobotController
+from robot_core.alicia_controller import RealRobotController
+from robot_core.alicia_workspace import create_controller
 
 
 def _run_on_worker_blocking(ctrl: RealRobotController, fn) -> object:
@@ -89,7 +90,7 @@ def main() -> int:
     dyn_mgr = DynamicsProfileManager()
     sysid_runner = DynamicsSysIDRunner(safety, dyn_mgr)
     tuner = MitAutoTuner(safety)
-    ctrl = RealRobotController(safety)
+    ctrl = create_controller(safety)
 
     all_bands = safety.get_speed_band_keys()
     target_bands: List[str] = [b.strip() for b in args.bands.split(",") if b.strip()] if args.bands.strip() else all_bands

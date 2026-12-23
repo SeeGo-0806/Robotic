@@ -3,7 +3,7 @@
 本目录是 **`C:\Robotic` 与独立远程训练平台 `C:\AGY\zzz-train` 之间的桥梁**：
 - 通用远程调度平台源码保留在 [C:\AGY\zzz-train](file:///C:/AGY/zzz-train/README.md)（独立工程，不复制进 `C:\Robotic`）；
 - 本机通过全局 **`zzz`** CLI 与统一脚本提交任务，无需激活 `msdk` 或 `grasp_train`；
-- 跨网互联采用 **Gullix（首选）+ SSH + `zzz-train`** 三层解耦架构（Tailscale 可随时作为自动重连备选）。
+- 已有可用映射时直接复用。建立新连接时优先用 **Tailscale + OpenSSH**，保留 Gullix 备用。
 
 ---
 
@@ -14,7 +14,7 @@
 | **远程主机** | Ubuntu 24.04.4 LTS · 用户 `uzz` · 节点名 `ZZZ-RTX5070` |
 | **GPU / 驱动** | NVIDIA GeForce **RTX 5070 (12 GB Blackwell)** · CUDA 12.8 (`torch 2.11.0+cu128`) |
 | **大容量存储** | `/data/zzz-train-storage`（数据盘 `/data` 约 322 GB 可用） |
-| **跨网通道** | Gullix 服务共享：`127.0.0.1:2222 -> Ubuntu 127.0.0.1:22`（SSH）、`127.0.0.1:8765 -> Ubuntu 127.0.0.1:8765`（`zzz-train`） |
+| **跨网通道** | SSH 隧道或 Gullix 服务共享：`127.0.0.1:2222 -> Ubuntu 127.0.0.1:22`（SSH）、`127.0.0.1:8765 -> Ubuntu 127.0.0.1:8765`（`zzz-train`） |
 | **安全隔离** | `zzz-train` 仅监听 `127.0.0.1:8765`（零局域网暴露）；SSH 使用专用 Ed25519 密钥 `~/.ssh/id_ed25519_zzz5070` 免密登录 |
 | **Web 控制台** | `http://127.0.0.1:8765`（Token 存于本机 `configs/zzz_profiles.local.yaml`，不进 Git） |
 
@@ -23,14 +23,14 @@ flowchart LR
     subgraph Win["实验室笔记本 (Windows)"]
         W_BAT["08_打开5070训练控制台_zzz.bat\nrun_remote_task.ps1 / zzz CLI"]
         W_SSH["SSH 客户端 (zzz-5070ti)\nEd25519 免密登录"]
-        W_G["Gullix 客户端\n(或 Tailscale 备选)"]
+        W_G["Tailscale / Gullix"]
         W_BAT --> W_G
         W_SSH --> W_G
     end
 
     subgraph Ubu["远程主机 ZZZ-RTX5070 (Ubuntu 24.04 · uzz)"]
-        U_G["Gullix 节点/客户端"]
-        U_SSH["OpenSSH Server\n127.0.0.1:22"]
+        U_G["Tailscale / Gullix"]
+        U_SSH["OpenSSH Server\nTailscale IP:22 或本机 22"]
         U_ZZZ["zzz-train 用户级 systemd\n127.0.0.1:8765"]
         U_CONDA["/data/conda_envs/*\ntrain5070_yolo / carm-lerobot / ..."]
         U_G --> U_SSH
@@ -38,12 +38,38 @@ flowchart LR
         U_ZZZ --> U_CONDA
     end
 
-    W_G <-->|"QUIC P2P 加密直连 / 灯塔中继\n(跨任意 Wi-Fi 无需公网 IP)"| U_G
+    W_G <-->|"Tailscale 或 Gullix"| U_G
 ```
 
 ---
 
 ## 1. 日常最省心用法（懒人速查）
+
+### 首次接入 Tailscale
+
+Windows 安装 [Tailscale](https://tailscale.com/download/windows) 并登录。Ubuntu 使用[官方安装方法](https://tailscale.com/docs/install/linux)，已有客户端可跳过安装。两端加入同一私有网络。
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+tailscale ip -4
+ss -lnt 'sport = :22'
+```
+
+使用现有 OpenSSH 和 Ed25519 密钥。Ubuntu 的 TCP 22 必须允许该 Windows 节点从 Tailscale 访问。若 SSH 只监听回环地址，先在 Ubuntu 本机检查监听配置和访问规则。无需将 22 或 8765 发布到公网。保持 zzz 监听 Ubuntu 的 127.0.0.1:8765。
+
+在 Windows 双击原来的 08 启动器，或只连接而不打开浏览器：
+
+```powershell
+powershell -NoProfile -File C:\Robotic\remote_train\scripts\open_5070_console.ps1 -ConnectOnly
+ssh zzz-5070ti
+zzz status
+```
+
+- 自动选择 Tailscale 中在线的 Linux 主机 `uzz-B760M-GAMING-X-WIFI6E-DDR4-GEN5` 或 `ZZZ-RTX5070`。若改名或重名，可在运行入口前设置 `$env:ZZZ_TS_IP` 为 Ubuntu 上 `tailscale ip -4` 的输出。仍严格校验已有 SSH 主机密钥。
+- 控制台和训练脚本在启动时检查通道。健康的 8765 直接复用。空闲时先尝试 Tailscale SSH，失败后尝试已映射的 Gullix 2222。Tailscale 隧道同时转发空闲的 2222，保留原有 SSH 别名。已占用且未通过检查的 8765 会阻止连接，需确认原监听程序后处理。
+- 换网后隧道若已退出，重新运行连接入口。裸 `zzz` 命令不启动隧道。没有常驻重试或自动重投任务。使用其他测试节点时显式设置 `ZZZ_URL` 可跳过本地端口管理。
+- 本地回归测试：`powershell -NoProfile -File C:\Robotic\remote_train\tests\bridge_5070.tests.ps1`。
 
 ### ① 换了新 Wi-Fi / 断线端口残留占用一键恢复
 - 直接双击 [08_打开5070训练控制台_zzz.bat](file:///C:/Robotic/workspaces/launchers/08_%E6%89%93%E5%BC%805070%E8%AE%AD%E7%BB%83%E6%8E%A7%E5%88%B6%E5%8F%B0_zzz.bat)：
@@ -137,6 +163,7 @@ powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\zzz_gra
 | :--- | :--- | :--- |
 | `scripts/run_remote_task.ps1` | 任意小训练/脚本通用一键提交器（支持 `-Detach`/`-DryRun`） | 是 |
 | `scripts/zzz_grasp_workflow.ps1` | 目标抓取 YOLO11-Seg 专用流水线 + GUID 隔离暂存 + 校验归位 `.onnx` | 是 |
+| `scripts/bridge_5070.ps1` | 控制台、通用任务与抓取流程共用的连接检查和 SSH 转发 | 是 |
 | `scripts/recover_gullix_bridge.ps1` | Gullix 断线残留端口（假通）精准诊断、安全重启释放与 SSH 备用 8765 转发 | 是 |
 | `scripts/open_5070_console.ps1` | 一键体检 + 弹浏览器控制台 + 断线恢复菜单（配 `08_*.bat`） | 是 |
 | `scripts/sync_check.ps1` | Gullix / Tailscale / 真实 SSH & HTTP 握手 / GPU / `zzz` 全链路体检 | 是 |

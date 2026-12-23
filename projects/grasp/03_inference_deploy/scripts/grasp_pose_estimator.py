@@ -71,7 +71,10 @@ def load_calibration_context(calib_path: Path = CALIB_YAML_PATH) -> Dict[str, An
     ee = cfg.get("end_effector", {})
     gc_z = float((ee.get("grasp_center_in_link6_m") or [0.0, 0.0, 0.122])[2])
     return {
-        "calibrated": bool(wc.get("calibrated", False)),
+        "calibrated": wc.get("calibrated") is True,
+        "camera_name": wc.get("camera_name"),
+        "camera_model": wc.get("model"),
+        "mount_link": wc.get("mount_link"),
         "rmse_mm": float(wc.get("calibration_rmse_mm", 0.0)),
         "T_link6_cam_cv": T_link6_cam,
         "z_table_m": z_table,

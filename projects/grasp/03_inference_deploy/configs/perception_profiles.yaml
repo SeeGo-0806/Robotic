@@ -1,0 +1,42 @@
+# 可插拔视觉识别模型档案清单
+# 说明：
+#   1. 放在 `03_inference_deploy/models/` 下的任意 `*.onnx` (+ `*_meta.json`) 都会被自动发现；
+#   2. 若想给某个模型配置专属默认置信度、目标过滤类别、中英文别名或自定义 Python 推理类，可在此显式注册。
+
+models:
+  grasp_v1_yolo11s:
+    adapter: yolo_seg_onnx
+    description: "默认桌面积木/石头/笔/瓶盖 4类实例分割模型 (YOLO11s-Seg, Test mAP50=0.982)"
+    params:
+      onnx_path: "C:/Robotic/projects/grasp/03_inference_deploy/models/grasp_v1_yolo11s.onnx"
+      meta_path: "C:/Robotic/projects/grasp/03_inference_deploy/models/grasp_v1_yolo11s_meta.json"
+      conf_threshold: 0.30
+      iou_threshold: 0.45
+      target_classes: []
+    class_aliases:
+      方块: block
+      积木: block
+      笔: pen
+      马克笔: pen
+      瓶盖: cap
+      盖子: cap
+      石头: stone
+      石块: stone
+
+  # --- 扩展示例：以后训练新物体集（如杯子/水果/零件）或接入自定义识别类时取消注释即可 ---
+  # cups_v1:
+  #   adapter: yolo_seg_onnx
+  #   description: "杯子与瓶子专用分割模型"
+  #   params:
+  #     onnx_path: "C:/Robotic/projects/grasp/03_inference_deploy/models/cups_v1.onnx"
+  #     meta_path: "C:/Robotic/projects/grasp/03_inference_deploy/models/cups_v1_meta.json"
+  #     conf_threshold: 0.35
+  #   class_aliases:
+  #     杯子: cup
+  #     水瓶: bottle
+  #
+  # custom_vlm_detector:
+  #   adapter: "perception.template_perception:ExampleCustomPerception"
+  #   description: "自定义 Python 识别器接入示例"
+  #   params:
+  #     conf_threshold: 0.50

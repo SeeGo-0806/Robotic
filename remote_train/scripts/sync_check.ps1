@@ -139,13 +139,9 @@ if ($hasGhostPort) {
     Write-Host "       powershell -ExecutionPolicy Bypass -File C:\Robotic\remote_train\scripts\recover_gullix_bridge.ps1 -RestartGullix -WaitReady" -ForegroundColor White
 }
 
-$tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
-if ($tsCmd) {
-    Write-Host "[OK]   Tailscale CLI 已安装，状态摘要:" -ForegroundColor Green
-    & tailscale status 2>&1 | Select-Object -First 6
-} else {
-    Write-Host "[INFO] 未安装 Tailscale（若已用 Gullix 互联则无需安装）。" -ForegroundColor DarkGray
-}
+. "$PSScriptRoot\bridge_5070.ps1"
+$tailIP = Get-TrainingPeer
+if ($tailIP) { Write-Host "[OK]   Tailscale 发现在线节点 $tailIP" -ForegroundColor Green }
 
 # 3. 检查 SSH 层
 Write-Host "`n--- [第 2 层] SSH 远程终端 ($HostAlias) ---" -ForegroundColor Cyan
@@ -170,7 +166,11 @@ if ((Test-Path $sshCfg) -and ((Get-Content $sshCfg -Raw -Encoding UTF8) -match "
 
 if ($TestSsh -and $hasAlias) {
     Write-Host "[INFO] 正在测试免密 SSH 连通性与 5070 Ti GPU 状态..." -ForegroundColor Cyan
-    $gpuOut = & ssh -n -o BatchMode=yes -o ConnectTimeout=8 $HostAlias "nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total --format=csv,noheader" 2>&1
+    $sshArgs = @("-n","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=8")
+    if ($tailIP -and $HostAlias -eq "zzz-5070ti" -and !$sshPortOpen) {
+        $sshArgs += @("-p","22","-o","HostName=$tailIP","-o","HostKeyAlias=zzz-5070ti")
+    }
+    $gpuOut = & ssh @sshArgs $HostAlias "nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total --format=csv,noheader" 2>&1
     if ($LASTEXITCODE -eq 0) {
         Write-Host "[OK]   SSH 免密直连成功！远端 GPU: $gpuOut" -ForegroundColor Green
     } else {
@@ -189,5 +189,5 @@ foreach ($line in $zzzOut) {
 if ($zzzExit -ne 0) {
     Write-Host "`n[提示] 尚未配置或 ZZZ 服务端未启动。部署并打通通道后执行：" -ForegroundColor Yellow
     Write-Host "       Gullix 映射模式: zzz config --url http://127.0.0.1:8765 --token <API_TOKEN>" -ForegroundColor White
-    Write-Host "       TUN/Tailscale  : zzz config --url http://<Ubuntu虚拟IP>:8765 --token <API_TOKEN>" -ForegroundColor White
+    Write-Host "       Tailscale 请运行 open_5070_console.ps1 建立本机 8765 隧道。" -ForegroundColor White
 }

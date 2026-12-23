@@ -10,16 +10,11 @@ hover_above_target.py — 指令驱动「视觉定位 → 夹爪平滑悬停至�
        使用 V5.2 S 曲线柔顺驱动机械臂移至目标正上方悬停验收！
 
 安全铁律：
-    - 默认 `--dry-run` 只读预览与 IK 预检，绝不移动真机；必须显式加 `--execute` 才驱动运动；
+    - 默认无 `--execute` 时因 L1 准入未通过，在解析参数后、任何设备/配置/模型初始化前立即阻断并返回非零，
+      输出 L1 BLOCKED、DEVICE_IO=NONE、CONNECT=BLOCKED，不访问相机或机械臂 SDK；
+    - 仅在显式提供 `--execute` 且通过对应准入前提下，才进入真机控制分支；
     - 全程夹爪保持打开 (900)，不下探接触物体；
     - 完整 try/finally + SIGINT/SIGTERM 保护，结束或中断必平滑返回安全停泊姿再断开。
-
-用法：
-    # 1. 只读预演（不移动真机，验证识别 + 3D 坐标 + IK + 安全护栏）
-    C:\\AGY\\Miniconda3\\envs\\msdk\\python.exe C:\\Robotic\\projects\\grasp\\03_inference_deploy\\scripts\\hover_above_target.py --target pen
-
-    # 2. 真机执行：将夹爪平滑移到指定目标正上方 8 cm 悬停 5 秒验收后安全回位
-    C:\\AGY\\Miniconda3\\envs\\msdk\\python.exe C:\\Robotic\\projects\\grasp\\03_inference_deploy\\scripts\\hover_above_target.py --target pen --execute --hold-sec 5
 """
 
 from __future__ import annotations
@@ -211,7 +206,11 @@ def detect_target_in_scene(
 def main() -> int:
     parser = argparse.ArgumentParser(description="指令驱动：识别目标并将夹爪平滑悬停到目标正上方")
     parser.add_argument("--target", type=str, default="", help="目标类别名（block/pen/cap/stone 或中文别名，留空选置信度最高）")
-    parser.add_argument("--execute", action="store_true", help="显式开启真机运动（默认不加为安全只读 --dry-run）")
+    parser.add_argument(
+        "--execute",
+        action="store_true",
+        help="显式开启真机执行分支（默认未提供时因 L1 准入未通过立即阻断并返回非零）",
+    )
     parser.add_argument("--port", type=str, default="COM9", help="真机串口号")
     parser.add_argument("--hover-height-cm", type=float, default=8.0, help="悬停高度：物体顶面上方多少厘米（默认 8 cm）")
     parser.add_argument("--hold-sec", type=float, default=4.5, help="到达目标正上方后保持悬停供肉眼验收的秒数")
@@ -219,6 +218,15 @@ def main() -> int:
     parser.add_argument("--conf", type=float, default=0.30, help="ONNX 检测置信度阈值（默认 0.30 兼顾细长笔）")
     parser.add_argument("--park-after", action="store_true", help="悬停结束后回安全停泊位（默认返回高空观察位方便继续发下一条指令）")
     args = parser.parse_args()
+
+    if not args.execute:
+        print(
+            "L1 BLOCKED: 准入未通过，已阻断默认无 --execute 路径（不执行任何设备连接、相机采集或配置/模型初始化）。",
+            flush=True,
+        )
+        print("DEVICE_IO=NONE", flush=True)
+        print("CONNECT=BLOCKED", flush=True)
+        return 2
 
     target_name = normalize_target_name(args.target)
     move_speed = float(np.clip(args.speed, 8.0, 28.0))
@@ -237,59 +245,18 @@ def main() -> int:
     )
 
     from robocore.modeling import RobotModel
-    from studio.core.safety_guard import SafetyGuard
+    from robot_core.alicia_workspace import load_safety
     from synriard import get_model_path
 
-    safety = SafetyGuard.load()
+    safety = load_safety()
     urdf_path = get_model_path("Alicia_M", version="v1_2", variant="follower", model_format="urdf")
     rm_tool0 = RobotModel(str(urdf_path), base_link="base_link", end_link="tool0")
 
-    # === 1. DRY-RUN 模式：纯只读验证识别 + 3D 坐标 + IK + SafetyGuard ===
-    if not args.execute:
-        import alicia_m_sdk
-        from studio.sim.scene_builder import build_workbench_model
+    # === EXECUTE 模式：使用 V5.2 RealRobotController 平滑移至目标正上方悬停 ===
+    from robot_core.alicia_controller import RealRobotController
+    from robot_core.alicia_workspace import create_controller
 
-        robot = alicia_m_sdk.create_robot(port=args.port, sync_control_mode=False)
-        try:
-            st = robot.get_robot_state("all")
-            pose = robot.get_pose()
-            q_cur_rad = np.asarray(st.angles[:6], dtype=np.float64)
-            T_l6 = tool0_to_link6(pose["transform"])
-        finally:
-            robot.disconnect()
-
-        rgb, depth_m, intr = capture_d405_frame()
-        chosen, all_cands, vis = detect_target_in_scene(rgb, depth_m, intr, T_l6, runner, calib_ctx, geom_cfg, target_name)
-        preview_p = LOGS_DIR / "hover_preview.png"
-        ok_enc, buf = cv2.imencode(".png", cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
-        if ok_enc:
-            preview_p.write_bytes(buf.tobytes())
-
-        print(f"\n=== DRY-RUN 预检（未移动真机）| 目标='{target_name or 'ANY'}' | 预览图: {preview_p} ===")
-        for i, c in enumerate(all_cands, 1):
-            print(f"  [{i}] {c.class_name:<6} conf={c.confidence:.2f} | xyz=({c.x_m*1000:.1f}, {c.y_m*1000:.1f}, z_top={c.z_top_m*1000:.1f})mm | w={c.width_mm:.1f}mm yaw={np.rad2deg(c.yaw_rad):.1f}°")
-        if chosen is None:
-            print(f"✗ 当前视野未检出目标 '{target_name}'！")
-            return 1
-
-        hover_z = max(chosen.z_top_m + hover_offset_m, calib_ctx["z_table_m"] + 0.085)
-        T_hover = build_topdown_tool0_pose(chosen.x_m, chosen.y_m, hover_z, chosen.yaw_rad)
-        fk_m, fk_d = build_workbench_model()
-        ok_ik, q_hover_deg, ik_msg = solve_hover_ik(rm_tool0, T_hover, q_cur_rad, safety, fk_m, fk_d)
-        print(
-            f"选中目标: {chosen.class_name} ({chosen.confidence:.2f}) -> 目标悬停 grasp_center="
-            f"({chosen.x_m*1000:.1f}, {chosen.y_m*1000:.1f}, {hover_z*1000:.1f})mm, yaw={np.rad2deg(chosen.yaw_rad):.1f}°"
-        )
-        print(f"IK & 安全预检: {'✓ ' + ik_msg if ok_ik else '✗ ' + ik_msg}")
-        if ok_ik:
-            print(f"目标 6 关节角 (deg): {q_hover_deg}")
-            print("确认无误后，加上 `--execute` 即可让真机平滑移动到该目标正上方悬停！")
-        return 0 if ok_ik else 1
-
-    # === 2. EXECUTE 模式：使用 V5.2 RealRobotController 平滑移至目标正上方悬停 ===
-    from studio.drivers.real_robot_worker import RealRobotController
-
-    ctrl = RealRobotController(safety)
+    ctrl = create_controller(safety)
     abort_evt = threading.Event()
 
     def _on_sig(s, _f):
