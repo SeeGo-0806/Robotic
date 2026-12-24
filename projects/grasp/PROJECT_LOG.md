@@ -24,7 +24,7 @@
 | **工作台桌面与围栏标定** | ✅ 已完成 | 激活工作区：支持 `zone scan` 在高空扫描视角锚定 `base_link` 固定安全区 |
 | **抓取视觉数据集 V1** | ✅ 采集 + 标注 + 零泄露划分完成 | 280 张 RGB+深度（7 个 Session，4 类 `block / pen / cap / stone`，1174 个多边形），Train 198 / Val 42 / Test 40 |
 | **分割模型训练 V1** | ✅ 训练 + Test 盲评 + ONNX 就绪 | `YOLO11s-Seg` (RTX 3060) \| Test Mask **`mAP50 = 98.2%`**, **`mAP50-95 = 82.5%`** \| 权重：[grasp_v1_yolo11s.onnx](03_inference_deploy/models/grasp_v1_yolo11s.onnx) |
-| **模块化抓取控制台 V6** | ✅ 已对接底层 `robot_core` + 双插件架构 | 接入 `RobotPlatform`、`BasePerceptionModel`（热切换模型）、`BaseGraspPredictor`（6-DoF `GraspPose6D`）、`move space`、慢速 `sg 5~300`，接口规范见 [INTERFACES.md](03_inference_deploy/INTERFACES.md) |
+| **模块化抓取控制台 V6** | ✅ 已真机闭环验收并封板 | 接入 `RobotPlatform` + RTX 3060 DirectML (`17.9 ms`) + 独立压触 5 帧中值夹稳实证 + `back` 安全复位 + 纯净 4:3 画面；能力清单与跨项目复用见 [V6_CAPABILITY_AND_REUSE_GUIDE.md](03_inference_deploy/V6_CAPABILITY_AND_REUSE_GUIDE.md) |
 
 ---
 
@@ -67,6 +67,17 @@
   - **独立 6-DoF 抓取姿态预测 (`predictors/`)**：定义 `BaseGraspPredictor` / `GraspPose6D` / `make_grasp_pose_from_axes`，默认内置 `mask_depth_topdown`（兼容仅输出 bbox 的模型），支持未来 6-DoF 点云/倾斜抓取多候选 Top-K 热切换。
   - **操控体验增强**：新增 `move space`（回固定安全区正中心 12 cm）、`move park`（安全停泊不退出），保留 `move o/O` 与 `move a/A`；将手动夹爪速度 `sg` 下限从 `20` 放宽至 `5~300`（默认 `40`），手动 `close` 更平缓。
   - **回归验证**：`test_modular_grasp_stack.py`（4/4）、`test_robot_core.py`（3/3）、`test_v4_modules.py`（13/13）全套 100% 通过；接入规范见 `03_inference_deploy/INTERFACES.md`。
+
+### 2026-12-23
+- **V6 真机悬停实测通过（DirectML RTX 3060 + 压触 V3 基线）**：
+  - 修复 `alicia_controller.py` 漏写 `import os` 导致的启动报错，并将 MIT 线程优先级调整为 `ABOVE_NORMAL (1)` + `precise_wait_until()` 末尾 `time.sleep(0)` 释放 GIL，兼顾 100 Hz 丝滑运动与实时相机预览；
+  - 真机实测 `block 1`（Look-2 精修 `ΔX=+6.2mm, ΔY=+1.3mm, ΔZ=+3.0mm`）与 `stone 1`（Look-2 精修 `ΔX=-1.2mm, ΔY=+9.0mm, ΔZ=-0.9mm`）均精准悬停上方 `5.0 cm`，机械臂运动丝滑；
+  - 实测 `auto_close` 底层压触 V3 对易形变物体在 `140 mN` 灵敏锁停。
+- **修复运动中识别停帧 + 接入独立压触 V3 夹稳实证解锁 `auto_close` / `pick`**：
+  - `interactive_hover_console.py`：GPU（DirectML / CUDA）模式下运动期间不再暂停 ONNX，移动过程全程保持实时识别；只读指令 `help` / `list` 移至运动锁检查前；新增 `back` / `back park` 人工核查复位解锁指令（先停力控张爪、再低速平滑退回安全观察位/停泊位并解除运动锁，无需重启）；`adaptive_grasp` 超时由 `8.0s` 放宽至 `15.0s` 适配 V3 轻柔合爪节奏；
+  - `interactive_hover_console.py` / `grasp_deploy_config.yaml`：移除冗余右侧栏，改为纯净 4:3 高清摄像头画面 + 顶部极简状态条（含实时压触合力）；将 `grasp_depth_from_top_m` 从 `14 mm` 调至 `20 mm`（仍受 `15 mm` 桌面硬底线保护），避免指尖边缘夹住物体却未压到指腹压触敏感区导致 `0 mN` 超时；
+  - `v6_task_runner.py` / `grasp_deploy_config.yaml`：新增 `TactileHoldProof` / `verify_tactile_hold_proof()`，采用**5 帧中值防抖**（免疫抬升减速单帧跳变误判，实测 `block#1` 稳抓 `L=253mN R=234mN`、起吊后 `F=238mN`）+ 准入 3 帧重试，抬升留存阈值调优为 `max(25, min(55, target*0.18))`；`grasp_depth_from_top_m` 微调至 `22 mm`；压触离线或真掉物仍严格拦截 `grip_unverified`；
+  - 全套 5 组回归（`test_v6_failure_propagation` 19/19、`test_task_admission` 7/7、`test_v6_exit_cleanup` 6/6、`test_modular_grasp_stack` 4/4、`test_robot_core` 3/3）100% 通过。
 
 ---
 

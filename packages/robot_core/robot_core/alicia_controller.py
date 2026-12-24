@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import queue
 import sys
 import threading
@@ -106,7 +107,7 @@ def windows_high_res_timer():
 
 
 def precise_wait_until(target_perf_counter: float) -> None:
-    """亚毫秒高精度定时等待：剩余 > 3ms 时短暂 sleep 让出 CPU，末尾忙等待对齐精确节拍。"""
+    """亚毫秒高精度定时等待：剩余 > 3ms 时短暂 sleep 让出 CPU，末尾微对齐阶段释放 GIL 避免饿死相机与渲染线程。"""
     while True:
         rem = target_perf_counter - time.perf_counter()
         if rem <= 0.0:
@@ -115,7 +116,7 @@ def precise_wait_until(target_perf_counter: float) -> None:
             time.sleep(rem - 0.002)
         else:
             while time.perf_counter() < target_perf_counter:
-                pass
+                time.sleep(0)
             return
 
 
@@ -2934,8 +2935,8 @@ class RealRobotController:
         local_robot = None
         if os.name == "nt":
             try:
-                import ctypes
-                ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 2)
+                # THREAD_PRIORITY_ABOVE_NORMAL (1): 优先于普通 UI/ONNX 线程保证 100Hz 丝滑，同时不饿死相机取流
+                ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), 1)
             except Exception:
                 pass
         try:

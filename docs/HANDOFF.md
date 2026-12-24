@@ -6,34 +6,38 @@
 
 Codex 每周一 09:00（本机东京时间）独立巡查，报告与给 Antigravity 的建议按日期保存在[架构巡查时间轴](../architecture_reviews/README.md)。巡查不改变开发卡状态，不自动向桌面会话发送消息。
 
-## 当前协作方式
+## 当前协作方式（Antigravity 主力 + ChatGPT 协同）
 
-负责人继续在 Antigravity 原会话主导日常开发。Codex 优先提供跨项目架构建议、识别重复建设和复核接口。用户说“继续架构路线”时先检查现有进度并给出建议，避免另开会话重复派工。需要展示交流过程时使用指定桌面会话，发送前展示原文，核对会话与输入框，遵循桌面确认要求。定期沟通尚未启用。
+- **Antigravity（主力开发与真机验证）**：直接操作本地 `C:\Robotic` 仓库、运行 `msdk`/`grasp_train` 测试与真机联调、维护文档同步与 Git 提交推送。
+- **ChatGPT（算法推演、6D 位姿数学设计与方案共创）**：与负责人讨论新算法原理、数学公式、架构权衡与代码草案，由 Antigravity 落地到工程底座并完成测试与真机闭环。
+- **Codex（按需独立架构巡查与复核）**：按需提供独立代码审查与边界巡查。
 
-## 明确委托开发时的派工约定
+### 给 ChatGPT 的一键同步上下文（开新对话可直接复制粘贴）
 
-负责人向 Codex 说一次目标。Codex 负责读取任务、调用本机 Antigravity CLI、收回结果、核对磁盘改动、复测及记录。只在需要负责人选择的关键决策处提问。CLI 派工时由 Codex 单独维护本板，Antigravity 仅写派工指定文件并在回复中交付证据。下文手工交接步骤仅用于双方分别在编辑器工作的场景。
+```text
+我们正在推进 Alicia-M 6-DoF 机械臂 + RealSense D405 + Synria 60点双指电子皮肤的研发，主仓 GitHub: SeeGo-0806/Robotic（本地 C:\Robotic，基线 tag: v6.0-grasp-baseline）。
+由 Antigravity 作为本地主力开发与真机执行，你（ChatGPT）负责和我一起推演算法、数学与方案设计。
 
-### Codex 直接派工步骤
+已封板且真机验证通过的现有底座（不要从 0 重做，也不改坏 V6 源码）：
+1. Layer 1 `packages/robot_core/`：统一 `RobotPlatform.from_profile(yaml)`（真机 `alicia_m_d405_synria.yaml` / 零硬件 `mock_robot_dev.yaml`）、100Hz 7段S曲线、8档MIT增益表、SysID动力学前馈、压触自适应力控 V3（EXP-007 多物体实测通过，软物 140mN 灵敏锁停、搬运防滑）。
+2. 手眼与安全标定：`hardware/calibration/workbench_sim2real.yaml`（D405 Eye-in-Hand HORAUD, RMSE=4.03mm; tool0=+150mm, grasp_center=+122mm）、`hardware/configs/safety_limits.yaml`（硬桌面底线 z>=15mm）。
+3. Layer 3 `projects/grasp/03_inference_deploy/`（V6 封板）：RTX 3060 DirectML 实时识别（17.9ms）、可插拔 `BasePerceptionModel`、独立 6-DoF `BaseGraspPredictor`（输出标准 4×4 `GraspPose6D`，支持 `requires_detections=False` 跳过 YOLO 直接吃 RGB-D 点云）、通用 180°对称 6-DoF IK (`solve_hover_ik`)、5帧中值防抖独立压触夹稳实证 (`TactileHoldProof`)、`back` 人工核查复位。
 
-1. 确认目录为 `C:\Robotic`，重读本板、规则和任务卡。查 `git status --short`，记录相关文件的既有改动。先查上次是否已交付，避免重复派工。先登记卡号、序号、范围和接手方，完成后再归档。
-2. 在 PowerShell 用 `$agy = Join-Path $HOME '.gemini\bin\agy.exe'` 定位本机 CLI，核对 `& $agy --help`。只读用 `& $agy --mode plan --print-timeout 150s --print $brief`。指定文件的开发可用 `& $agy --mode accept-edits --print-timeout 600s --print $brief`。每次新建独立调用，不恢复未知会话，不跳过权限检查。
-3. Codex 编写 `$brief`，包括序号、卡号、目标、允许写入的相对路径、禁止事项、测试范围、验收标准和返回格式。只发送本卡必要上下文，不附密钥、原始数据或无关对话。开发模式的文件范围是任务约定，需复查实际改动。
-4. 收集退出码和回复，核对修改及新增文件。超时先检查进程、文件和已有结果，不能盲目重派。无法调用时记录具体阻塞，继续可独立完成的复核，不擅自改用其他服务。
-5. 复核失败时，Codex 直接带最小复现向 Antigravity 退回。复核通过后由 Codex 更新状态与日志，向负责人汇报结果、限制及下一步。仅在活跃会话中运行，没有后台轮询。
+详细接口清单见仓库 `projects/grasp/03_inference_deploy/V6_CAPABILITY_AND_REUSE_GUIDE.md` 与 `packages/robot_core/README.md`。
+接下来的新项目目标：在 `projects/` 下平行新建独立项目（如 6D 位姿估计与抓取），直接复用上述底座与 V6 接口。
+```
 
 ## 当前交接
 
 | 字段 | 唯一当前值 |
 |---|---|
-| 交接序号 | 071 |
-| 任务 | 确立 `robot_core` + 压触 V3 稳定基线，清理冗余测试项并推进 V6 视觉悬停/抓取验证 |
-| 状态 | 压触力控 V3 现场多物体真机实测通过（EXP-007，灵敏停压无过压）；V6 自动 `pick` 当前仍保持 `grip_unverified` 门禁，待接入独立夹稳判据后解锁 |
-| 下一位 | 负责人（确认冗余清理清单 + 决定 V6 验证方式）+ Antigravity |
-| 下一步 | ① 经负责人确认后清理冗余测试日志/临时目录；② 先在 V6 验证 `hover` / 视觉定位预览，或补齐 V6 独立夹稳判据后联调完整 `pick` |
-| 写入范围 | 文档更新已落盘；清理操作待负责人确认清单后执行 |
-| 证据 | [实验记录 EXP-007](experiment_log.md) · 本地提交 `d36540a`..`2a3704d` · `runtime_logs/r06_069/final_full.log`（44/44 exit=0） |
-| 待负责人决策 | ① 确认待清理的冗余目录/文件清单；② 选择 V6 第一步：先测 `hover`/定位预览，还是先解锁 `pick` 夹稳判据再测完整抓取 |
+| 交接序号 | 073 |
+| 任务 | 仓库整合封板（`v6.0-grasp-baseline`）：删除未落地的 `projects/auto_real2sim/` 与 4 个低频启动器，订正全仓 README/交接文档并推送 GitHub |
+| 状态 | V6 封板收尾完成，全仓已清理并同步至远端 `origin/main`（标签 `v6.0-grasp-baseline`），随时可开启新项目（6D 位姿估计与抓取） |
+| 下一位 | Antigravity 主力开发 + ChatGPT 协同推演（新项目优先复用 `robot_core` 与 V6 接口） |
+| 下一步 | 开启 6D 位姿新项目前，先对照 [V6_CAPABILITY_AND_REUSE_GUIDE.md](../projects/grasp/03_inference_deploy/V6_CAPABILITY_AND_REUSE_GUIDE.md) 盘点可复用模块，再在 `projects/` 下平行建项 |
+| 证据 | [EXP-007、EXP-008](experiment_log.md) · [V6 复用指南](../projects/grasp/03_inference_deploy/V6_CAPABILITY_AND_REUSE_GUIDE.md) · [根目录 README](../README.md) |
+| 边界 | 保留原路径不变（`packages/robot_core`、`apps/studio`、`projects/grasp`、`hardware`、`remote_train`、`workspaces`）；已删除 `projects/auto_real2sim/` 及低频启动器 `02`/`03`/`04`/`05` |
 
 ## 如何交接
 
@@ -144,3 +148,5 @@ Codex 每周一 09:00（本机东京时间）独立巡查，报告与给 Antigra
 - 069 补充 · 发现 07 预演及 hover_above_target.py 默认路径会调用 SDK。追加后者与 07 预演的联机准入阻断。
 - 070 · 2026-12-23 · 069 离线收口 · Antigravity（经负责人确认，Codex 额度耗尽前已跑完全部 `r06_069` 验证）。核实 `runtime_logs/r06_069/final_full.log` 全部 44/44 离线进程 `exit=0`、`admit_end.log` 7 组只读准入阻断探针通过、复跑 `test_v6_failure_propagation.py` 18/18 OK、`hover_above_target.py --target block` 默认路径 `L1 BLOCKED / DEVICE_IO=NONE (exit=2)`、`shared/check_readonly_admission.py` 正常输出 `L1 BLOCKED (exit=1)`。按负责人决定先执行本地分批 Git 提交（排除 `projects/auto_real2sim/`，暂不 push），再由负责人在 Studio 人工监护下实测压触夹爪 V3；V6 自动 `pick` 保持 `grip_unverified` 阻断直至独立夹稳判据闭环。
 - 071 · 2026-12-23 · 压触 V3 真机实测通过 & 架构基线确立 · 负责人 + Antigravity。负责人使用上位机实测新版压触力控 V3（多个物体连续抓取），可抓取时灵敏锁停且无过压，记为 [EXP-007](experiment_log.md)。同步更新 `README.md`、`docs/experiment_log.md`、`docs/HANDOFF.md`；已扫描冗余测试日志与临时目录待负责人确认后清理，下一步朝 Robotic 统一框架目标推进 V6 视觉悬停与抓取。
+
+- 072 · 2026-12-23 · 负责人确认 V6 审核通过，框架阶段结束。后续新开发由 Antigravity 独立推进，Codex 按需协作。

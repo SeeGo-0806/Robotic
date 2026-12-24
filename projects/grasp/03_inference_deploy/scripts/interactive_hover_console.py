@@ -75,6 +75,7 @@ from v6_task_runner import (
     evaluate_pick_admission,
     evaluate_release_outcome,
     record_task_result,
+    verify_tactile_hold_proof,
 )
 
 DEPLOY_CFG_PATH = DEPLOY_DIR / "configs" / "grasp_deploy_config.yaml"
@@ -735,7 +736,7 @@ def render_hd_v6_canvas(
     tactile_data: Dict[str, Any],
     infer_ms: float,
 ) -> np.ndarray:
-    """渲染 HD 720p 双栏界面 (1710 x 720 RGB)：左 1280×720 视觉画面 + 右 430×720 PIL 超清侧栏。"""
+    """渲染纯净高清摄像头画面 (4:3 960x720 RGB) + 顶部极简状态条（已移除冗余右侧栏）。"""
     target_h = 720
     if rgb.shape[0] != target_h:
         scale_f = target_h / float(rgb.shape[0])
@@ -750,7 +751,7 @@ def render_hd_v6_canvas(
         cv2.polylines(cam_vis, [zp.reshape((-1, 1, 2))], isClosed=True, color=(55, 220, 245), thickness=2, lineType=cv2.LINE_AA)
         lx = int(np.clip(np.min(zp[:, 0]) + 10, 10, cw - 180))
         ly = int(np.clip(np.min(zp[:, 1]) + 26, 56, ch - 14))
-        cv2.putText(cam_vis, "SAFE ZONE (BASE)", (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.60, (55, 220, 245), 2, cv2.LINE_AA)
+        cv2.putText(cam_vis, "SAFE ZONE (BASE)", (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (55, 220, 245), 2, cv2.LINE_AA)
 
     for it in ranked:
         det: Optional[DetectionResult] = it["det"]
@@ -772,130 +773,24 @@ def render_hd_v6_canvas(
             x1, y1, x2, y2 = [int(round(v * scale_f)) for v in det.bbox_xyxy]
             cv2.rectangle(cam_vis, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
             cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-            cv2.circle(cam_vis, (cx, cy), 14, (16, 20, 26), -1, cv2.LINE_AA)
-            cv2.circle(cam_vis, (cx, cy), 14, color, 2, cv2.LINE_AA)
-            cv2.putText(cam_vis, str(rank), (cx - 6, cy + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.62, color, 2, cv2.LINE_AA)
+            cv2.circle(cam_vis, (cx, cy), 13, (16, 20, 26), -1, cv2.LINE_AA)
+            cv2.circle(cam_vis, (cx, cy), 13, color, 2, cv2.LINE_AA)
+            cv2.putText(cam_vis, str(rank), (cx - 6, cy + 6), cv2.FONT_HERSHEY_SIMPLEX, 0.58, color, 2, cv2.LINE_AA)
 
-            short_lbl = f"{p.class_name}#{rank}"
-            (tw, th), _ = cv2.getTextSize(short_lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.62, 2)
+            short_lbl = f"{p.class_name}#{rank} w={p.width_mm:.0f}mm"
+            (tw, th), _ = cv2.getTextSize(short_lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.56, 2)
             ty = max(th + 10, y1 - 6)
             cv2.rectangle(cam_vis, (x1, ty - th - 8), (x1 + tw + 12, ty + 4), (16, 20, 26), -1)
-            cv2.putText(cam_vis, short_lbl, (x1 + 6, ty - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.62, color, 2, cv2.LINE_AA)
+            cv2.putText(cam_vis, short_lbl, (x1 + 6, ty - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.56, color, 2, cv2.LINE_AA)
 
-    cv2.rectangle(cam_vis, (0, 0), (cw, 38), (15, 19, 25), -1)
-    cv2.putText(cam_vis, ui_state["banner"][:62], (14, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.64, (90, 245, 180), 2, cv2.LINE_AA)
-    res_txt = f"{rgb.shape[1]}x{rgb.shape[0]} | {infer_ms:.0f}ms"
-    cv2.putText(cam_vis, res_txt, (cw - 210, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (150, 172, 195), 1, cv2.LINE_AA)
-
-    # 右侧 430x720 PIL TrueType 超清侧栏
-    sw = 430
-    fonts = _get_ui_fonts()
-    side_pil = Image.new("RGB", (sw, ch), (18, 22, 29))
-    draw = ImageDraw.Draw(side_pil)
-    draw.line([(0, 0), (0, ch)], fill=(52, 66, 84), width=2)
-
-    y = 12
-    draw.text((16, y), "SYSTEM & PLUGINS (V6)", font=fonts["hdr"], fill=(110, 198, 255))
-    y += 22
-    draw.line([(16, y), (sw - 16, y)], fill=(44, 54, 68), width=1)
-    y += 7
-
-    wb = ui_state["work_bounds"]
-    px, py, pz = ui_state["place_xyz"]
-    cur_x, cur_y, cur_z = ui_state.get("cur_xyz_cm", (0.0, 0.0, 0.0))
-    fc_st = tactile_data["force_state"]
-    info_rows = [
-        ("Model   :", ui_state["perception_name"][:27], (250, 215, 110)),
-        ("Predict :", ui_state["predictor_name"][:27], (165, 225, 255)),
-        ("Cur XYZ :", f"({cur_x:5.1f}, {cur_y:+5.1f}, {cur_z:4.1f}) cm", (120, 245, 190)),
-        ("Arm Spd :", f"{ui_state['arm_speed']:.0f} [{ui_state['speed_band']}]  |  Hover: {ui_state['hover_cm']:.1f}cm", (232, 238, 246)),
-        ("Grip Spd:", f"{ui_state['gripper_speed']:.0f} (5~300) | MaxW {ui_state['max_width_mm']:.0f}mm", (232, 238, 246)),
-        ("L1 Force:", f"{fc_st} (slip={tactile_data['slip_events']})", (215, 230, 245)),
-        ("Zone cm :", f"X[{wb['x_min']*100:.0f}..{wb['x_max']*100:.0f}] Y[{wb['y_min']*100:+.0f}..{wb['y_max']*100:+.0f}]", (150, 218, 240)),
-        ("Place cm:", f"({px*100:.0f}, {py*100:+.0f}, {pz*100:.0f})  |  LA: {'ON' if ui_state['refine'] else 'OFF'}", (205, 215, 228)),
-    ]
-    for k_txt, v_txt, v_col in info_rows:
-        draw.text((16, y), k_txt, font=fonts["body"], fill=(142, 158, 178))
-        draw.text((100, y), v_txt, font=fonts["body_b"], fill=v_col)
-        y += 20
-
-    # LIVE TACTILE SKIN (直连 robot_core.TactileFrame)
-    y += 6
-    t_online = tactile_data["online"]
-    t_hdr = f"TACTILE SKIN ({'LIVE ' + str(int(tactile_data['fps'])) + 'Hz' if t_online else 'OFFLINE'})"
-    t_col = (80, 242, 165) if t_online else (255, 175, 80)
-    draw.text((16, y), t_hdr, font=fonts["hdr"], fill=t_col)
-    y += 22
-    draw.line([(16, y), (sw - 16, y)], fill=(44, 54, 68), width=1)
-    y += 6
-
-    l_sum, r_sum = tactile_data["left_sum"], tactile_data["right_sum"]
-    l_pk, r_pk = tactile_data["left_peak"], tactile_data["right_peak"]
-    draw.text((16, y), f"L: {l_sum:4.0f}mN (pk {l_pk:3.0f})", font=fonts["small"], fill=(228, 235, 244))
-    draw.text((222, y), f"R: {r_sum:4.0f}mN (pk {r_pk:3.0f})", font=fonts["small"], fill=(228, 235, 244))
-    y += 18
-
-    hm_w, hm_h = 190, 76
-    side_pil.paste(Image.fromarray(_render_tactile_patch(tactile_data["left_60"], hm_w, hm_h)), (16, y))
-    side_pil.paste(Image.fromarray(_render_tactile_patch(tactile_data["right_60"], hm_w, hm_h)), (222, y))
-    y += hm_h + 6
-
-    bar_x0, bar_x1 = 16, sw - 16
-    draw.rectangle([bar_x0, y, bar_x1, y + 10], fill=(32, 40, 52), outline=(55, 68, 84))
-    ref_f = max(500.0, tactile_data["target_force_mn"] if tactile_data["target_force_mn"] > 100 else 1000.0)
-    ratio = min(1.0, tactile_data["total_sum"] / ref_f)
-    fill_x = bar_x0 + int(round((bar_x1 - bar_x0) * ratio))
-    if fill_x > bar_x0 + 1:
-        draw.rectangle([bar_x0 + 1, y + 1, fill_x, y + 9], fill=(60, 235, 145) if ratio < 0.95 else (255, 195, 55))
-    y += 13
-    draw.text(
-        (bar_x0, y),
-        f"Sum: {tactile_data['total_sum']:.0f} mN  (Layer-1 ForceCtrl Managed)",
-        font=fonts["small"],
-        fill=(185, 200, 216),
-    )
-    y += 22
-
-    # OBJECTS NEAR->FAR
-    draw.text((16, y), f"OBJECTS NEAR->FAR ({len(ranked)})", font=fonts["hdr"], fill=(110, 198, 255))
-    y += 22
-    draw.line([(16, y), (sw - 16, y)], fill=(44, 54, 68), width=1)
-    y += 6
-
-    if not ranked:
-        draw.text((16, y), "(No objects detected)", font=fonts["body"], fill=(125, 138, 155))
-    else:
-        for it in ranked[:5]:
-            p = it["pose"]
-            if it["pick_feasible"]:
-                dot_c, st = (50, 238, 140), "OK"
-            elif p.is_feasible:
-                dot_c, st = (255, 198, 55), "WIDE"
-            else:
-                dot_c, st = (255, 88, 88), "OUT"
-            draw.ellipse([18, y + 4, 28, y + 14], fill=dot_c)
-            row = f"{p.class_name}#{it['rank']:<1d} d={it['dist_mm']/10:4.1f}cm w={p.width_mm:2.0f}mm [{st}]"
-            draw.text((36, y), row, font=fonts["body"], fill=(236, 242, 248))
-            y += 21
-
-    # QUICK COMMANDS
-    y_cmd = ch - 134
-    draw.line([(16, y_cmd), (sw - 16, y_cmd)], fill=(44, 54, 68), width=1)
-    draw.text((16, y_cmd + 5), "QUICK COMMANDS", font=fonts["body_b"], fill=(110, 198, 255))
-    cmds = [
-        "<cls> 1 / pick <cls> 1  : Hover / L1 Pick",
-        "move space / move park  : Safe Zone / Park",
-        "move o - - -2 | move a 25 -5 [12]",
-        "sa <5-50> / sg <5-300>  : Arm / Slow Grip",
-        "model list|use  |  predictor list|use",
-        "touch / close / open / tare / scan / q",
-    ]
-    cy = y_cmd + 25
-    for cl in cmds:
-        draw.text((16, cy), cl, font=fonts["cmd"], fill=(178, 194, 212))
-        cy += 17
-
-    return np.hstack([cam_vis, np.asarray(side_pil, dtype=np.uint8)])
+    # 顶部极简状态条（状态 + ONNX 耗时 + 压触合力）
+    cv2.rectangle(cam_vis, (0, 0), (cw, 36), (15, 19, 25), -1)
+    cv2.putText(cam_vis, ui_state["banner"][:48], (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (90, 245, 180), 2, cv2.LINE_AA)
+    tac_txt = f"F:{tactile_data['total_sum']:.0f}mN" if tactile_data.get("online") else "F:OFF"
+    right_txt = f"{rgb.shape[1]}x{rgb.shape[0]} | {infer_ms:.0f}ms | {tac_txt}"
+    (rtw, _), _ = cv2.getTextSize(right_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.52, 1)
+    cv2.putText(cam_vis, right_txt, (max(12, cw - rtw - 14), 24), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (175, 198, 220), 1, cv2.LINE_AA)
+    return cam_vis
 
 
 # ==============================================================================
@@ -983,8 +878,15 @@ class VisionGraspHub:
         self._thread = threading.Thread(target=self._loop, daemon=True, name="vision_grasp_hub")
         self._thread.start()
 
+    @property
+    def is_gpu_accelerated(self) -> bool:
+        """当前识别模型是否运行在 GPU 后端（DirectML / CUDA）；GPU 模式下运动期间保持实时识别不暂停。"""
+        with self._plugin_lock:
+            provs = getattr(self._perception, "active_providers", ()) or ()
+        return any(p in ("DmlExecutionProvider", "CUDAExecutionProvider") for p in provs)
+
     def set_infer_paused(self, paused: bool) -> None:
-        """机械臂 100 Hz MIT 运动期间暂停后台 CPU ONNX 推理，避免抢占 GIL/CPU 导致运动卡顿（实时预览不受影响）。"""
+        """纯 CPU ONNX 推理时可在机械臂 100 Hz MIT 运动期间暂停，避免抢占 GIL/CPU 导致运动卡顿。"""
         if paused:
             self._infer_paused.set()
         else:
@@ -1134,7 +1036,8 @@ def print_concise_menu(state: Dict[str, Any], mode_tag: str, classes: List[str])
         f"  [移动控制]  move space (回安全区正中心) | move park (停泊) | scan (高空观察位)\n"
         f"              move o x y z (相对偏移cm, 不动填-) | move a x y [z] (绝对坐标cm, 缺z走安全高)\n"
         f"  [速度/安全] sa <5~50> (臂速) | sg <5~300> (慢速合爪, 当前={state['gripper_speed']:.0f}) | h <1~20> | zone scan (X:{wb['x_min']*100:.0f}~{wb['x_max']*100:.0f}cm)\n"
-        f"  [单步/压触] touch / close [开度] (慢速手动合爪) / auto_close (L1压触抓) / lift / open / tare / list / stop (Esc) / q\n"
+        f"  [单步/压触] touch / close [开度] (慢速手动合爪) / auto_close (L1压触抓) / lift / open / tare / list\n"
+        f"  [安全/恢复] back [park] (人工核查后张爪退回安全位并解除运动锁) | stop (Esc) | q\n"
         "================================================================================\n",
         flush=True,
     )
@@ -1351,7 +1254,8 @@ def main() -> int:
             return StepOutcome(ok=True, step=step, reason="dry_run", action_status="succeeded", error_code="none")
         _check_active()
         pause_fn = getattr(hub, "set_infer_paused", None)
-        if callable(pause_fn):
+        should_pause_cpu_infer = callable(pause_fn) and not bool(getattr(hub, "is_gpu_accelerated", False))
+        if should_pause_cpu_infer:
             pause_fn(True)
         try:
             if "move_joints" in getattr(bot, "__dict__", {}):
@@ -1361,7 +1265,7 @@ def main() -> int:
                 res = bot.move_joints_result(q_target_deg, gripper=gripper, speed=eff_speed, wait=True, timeout_s=18.0)
                 out = evaluate_action_result(step, res)
         finally:
-            if callable(pause_fn):
+            if should_pause_cpu_infer:
                 pause_fn(False)
         if state["quit"] or interrupted.is_set() or (epoch is not None and cmd_epoch[0] != epoch):
             return StepOutcome(
@@ -1733,18 +1637,7 @@ def main() -> int:
             if low in stop_commands:
                 _request_estop()
                 continue
-
-            # Drain rejected business commands individually so quit/estop stay reachable.
-            label = cmd0
-            if cmd0 == "move" and len(parts) > 1:
-                label = f"move:{parts[1].upper()}"
-            elif cmd0 == "zone" and len(parts) > 1:
-                label = f"zone:{parts[1].lower()}"
-            if interrupted.is_set():
-                print(f"  ✗ [{label}] 运动已锁定，未执行 '{raw_cmd}'。请人工核查并退出重启。", flush=True)
-                continue
-            progress = CommandProgress(label, t_cmd)
-            my_epoch = cmd_epoch[0]
+            # 只读查询指令不受运动锁止影响，随时可用
             if low in ("help", "?"):
                 print_concise_menu(state, mode_tag, hub.perception.class_names)
                 continue
@@ -1761,6 +1654,76 @@ def main() -> int:
                         flush=True,
                     )
                 continue
+
+            # 人工核查后的安全复位解锁指令：back [park] / recover / 复位
+            if cmd0 in ("back", "recover", "复位"):
+                want_park = len(parts) >= 2 and parts[1].lower() in ("park", "停泊")
+                task_bk = "back:park" if want_park else "back"
+                with stop_lock:
+                    estop_requested = False
+                    interrupted.clear()
+                    inhibit_exit_motion.clear()
+                    cmd_epoch[0] += 1
+                    my_epoch = cmd_epoch[0]
+                progress = CommandProgress(task_bk, t_cmd)
+                if args.dry_run:
+                    state["banner"] = "DRY-RUN BACK SAFE POSE"
+                    record_task_result(state, bot, task_name=task_bk, started_at=t_cmd, succeeded=True, dry_run=True, steps_completed=[task_bk])
+                    print("  ✓ [DRY-RUN] 已解除锁止并模拟退回安全位", flush=True)
+                    continue
+                state["banner"] = "RECOVERING -> OPEN & BACK SAFE..."
+                if bot.gripper is not None:
+                    try:
+                        bot.gripper.stop_force_control()
+                    except Exception:
+                        pass
+                    gst_bk = bot.release(g_open=default_open_val, wait=True)
+                    if gst_bk is not None and gst_bk.connected:
+                        state["gripper"] = float(gst_bk.position)
+                if want_park:
+                    require_ready("back_safe_park")
+                    ok_bp = bool(bot.safe_park())
+                    if not ok_bp or _is_aborted(my_epoch):
+                        _fail_task(
+                            task_bk,
+                            t_cmd,
+                            StepOutcome(ok=False, step="back_safe_park", reason="back park 停泊未成功或被中断", action_status="failed", error_code="execution_failed"),
+                        )
+                        continue
+                    state["banner"] = "RECOVERED AT PARK"
+                    record_task_result(state, bot, task_name=task_bk, started_at=t_cmd, succeeded=True, dry_run=False, steps_completed=["release", "back_safe_park"])
+                    print("  ✓ 已张爪并平滑退回安全停泊位，运动锁已解除！", flush=True)
+                else:
+                    out_bk = _exec_move_sync(
+                        OBS_JOINTS_DEG,
+                        speed_scale=0.75,
+                        gripper=default_open_val,
+                        step="back_safe_pose",
+                        epoch=my_epoch,
+                    )
+                    if not out_bk.ok:
+                        _fail_task(task_bk, t_cmd, out_bk)
+                        continue
+                    state["banner"] = "RECOVERED AT SCAN SAFE POSE"
+                    record_task_result(state, bot, task_name=task_bk, started_at=t_cmd, succeeded=True, dry_run=False, steps_completed=["release", "back_safe_pose"])
+                    print("  ✓ 已张爪并平滑退回高空安全观察位，运动锁已解除！", flush=True)
+                continue
+
+            # Drain rejected business commands individually so quit/estop stay reachable.
+            label = cmd0
+            if cmd0 == "move" and len(parts) > 1:
+                label = f"move:{parts[1].upper()}"
+            elif cmd0 == "zone" and len(parts) > 1:
+                label = f"zone:{parts[1].lower()}"
+            if interrupted.is_set():
+                print(
+                    f"  ✗ [{label}] 运动已锁定，未执行 '{raw_cmd}'。"
+                    "请人工核查现场后输入 `back`（张爪并平滑退回安全位解锁）或 `q` 退出。",
+                    flush=True,
+                )
+                continue
+            progress = CommandProgress(label, t_cmd)
+            my_epoch = cmd_epoch[0]
 
             # === 插件管理：识别模型热切换 (model list | use | conf) ===
             if cmd0 in ("model", "perception", "模型"):
@@ -2070,18 +2033,20 @@ def main() -> int:
                     print("  ✓ [DRY-RUN] 模拟调用底层 robot_core.adaptive_grasp()", flush=True)
                 else:
                     state["banner"] = "L1 ADAPTIVE GRASP..."
-                    gst = bot.adaptive_grasp(timeout_s=8.0)
+                    t_grasp_perf = time.perf_counter()
+                    gst = bot.adaptive_grasp(timeout_s=15.0)
                     if gst is not None and gst.connected:
                         state["gripper"] = float(gst.position)
-                    out_ag = evaluate_grasp_outcome("adaptive_grasp", gst)
+                    hold_proof = verify_tactile_hold_proof(bot, task_started_perf=t_grasp_perf, gst=gst)
+                    out_ag = evaluate_grasp_outcome("adaptive_grasp", gst, tactile_proof=hold_proof)
                     if not out_ag.ok or _is_aborted(my_epoch):
                         if _is_aborted(my_epoch):
                             out_ag = StepOutcome(ok=False, step="adaptive_grasp", reason="自适应抓取期间收到中断", action_status="cancelled", error_code="cancelled", gripper_state=gst)
                         _fail_task("auto_close", t_cmd, out_ag)
                         continue
-                    state["banner"] = f"L1 {gst.force_ctrl_state} ({gst.force_mn:.0f}mN)"
+                    state["banner"] = f"L1 {gst.force_ctrl_state} ({hold_proof.total_force_mn:.0f}mN)"
                     record_task_result(state, bot, task_name="auto_close", started_at=t_cmd, succeeded=True, dry_run=False, steps_completed=["adaptive_grasp"])
-                    print(f"  ✓ [底层 L1 adaptive_grasp] 状态={gst.force_ctrl_state} | 开度={gst.position:.0f} | 力={gst.force_mn:.0f}mN | {gst.force_ctrl_msg}", flush=True)
+                    print(f"  ✓ [底层 L1 adaptive_grasp] 状态={gst.force_ctrl_state} | 开度={gst.position:.0f} | 独立压触={hold_proof.summary} | {gst.force_ctrl_msg}", flush=True)
                 continue
             if cmd0 in ("close", "合爪"):
                 target_g = default_close_val
@@ -2183,6 +2148,7 @@ def main() -> int:
                     out_admit = evaluate_pick_admission(
                         step="grip_verification_admission",
                         task_name=task_label,
+                        bot=bot,
                     )
                     if not out_admit.ok:
                         _fail_task(task_label, t_cmd, out_admit, capture_feedback=False)
@@ -2239,16 +2205,18 @@ def main() -> int:
                 # Step 3: 压触自适应抓取（须通过独立、当前任务且新鲜的夹稳实证判定才允许搬运）
                 state["banner"] = f"L1 ADAPTIVE GRASP {tgt}#{rank}..."
                 require_ready("adaptive_grasp")
-                gst = bot.adaptive_grasp(timeout_s=8.0)
+                t_grasp_perf = time.perf_counter()
+                gst = bot.adaptive_grasp(timeout_s=15.0)
                 if gst is not None and gst.connected:
                     state["gripper"] = float(gst.position)
-                out_g = evaluate_grasp_outcome("adaptive_grasp", gst)
+                hold_proof = verify_tactile_hold_proof(bot, task_started_perf=t_grasp_perf, gst=gst)
+                out_g = evaluate_grasp_outcome("adaptive_grasp", gst, tactile_proof=hold_proof)
                 if not out_g.ok or _is_aborted(my_epoch):
                     if _is_aborted(my_epoch):
                         out_g = StepOutcome(ok=False, step="adaptive_grasp", reason="抓取期间收到中断", action_status="cancelled", error_code="cancelled", gripper_state=gst)
                     _fail_task(task_label, t_cmd, out_g, steps_completed=steps_done)
                     continue
-                print(f"  [L1 底层抓持] 状态={gst.force_ctrl_state} | 开度={gst.position:.0f} | 力={gst.force_mn:.0f}mN | {gst.force_ctrl_msg}", flush=True)
+                print(f"  [L1 底层抓持] 状态={gst.force_ctrl_state} | 开度={gst.position:.0f} | 独立压触={hold_proof.summary} | {gst.force_ctrl_msg}", flush=True)
                 steps_done.append("adaptive_grasp")
                 time.sleep(0.20)
 
@@ -2258,6 +2226,31 @@ def main() -> int:
                     _fail_task(task_label, t_cmd, out_s, steps_completed=steps_done)
                     continue
                 steps_done.append("lift")
+
+                # Step 4b: 抬升后独立压触多帧中值留存复核（免疫单帧抖动，可靠防起吊滑脱空运）
+                gst_post_lift = bot.gripper.get_state() if bot.gripper is not None else gst
+                lift_proof = verify_tactile_hold_proof(
+                    bot,
+                    task_started_perf=t_grasp_perf,
+                    gst=gst_post_lift,
+                    min_hold_floor_mn=25.0,
+                    min_hold_ceil_mn=55.0,
+                    target_force_ratio=0.18,
+                    sample_count=5,
+                    sample_interval_s=0.025,
+                )
+                if not lift_proof.verified:
+                    out_drop = StepOutcome(
+                        ok=False,
+                        step="post_lift_retention",
+                        reason=f"grip_unverified: 抬升后独立压触留存复核未通过 ({lift_proof.reason})，中止搬运防空运",
+                        action_status="failed",
+                        error_code="grip_unverified",
+                        gripper_state=gst_post_lift,
+                    )
+                    _fail_task(task_label, t_cmd, out_drop, steps_completed=steps_done)
+                    continue
+                print(f"  ✓ [抬升留存复核] {lift_proof.summary}", flush=True)
 
                 # Step 5: 转移至放置上方
                 state["banner"] = f"PLACING {tgt}#{rank}..."
@@ -2367,7 +2360,7 @@ def main() -> int:
         cmd_worker_thread.start()
 
         cv2.namedWindow(win, cv2.WINDOW_NORMAL)
-        cv2.resizeWindow(win, 1460, 615)
+        cv2.resizeWindow(win, 960, 720)
         while not state["quit"]:
             gc_xyz, _ = get_current_grasp_xyz_and_yaw()
             state["cur_xyz_cm"] = (float(gc_xyz[0] * 100.0), float(gc_xyz[1] * 100.0), float(gc_xyz[2] * 100.0))

@@ -11,13 +11,22 @@ if __name__ == "__main__":
     require_env("msdk", task_name="P1-01 offline")
 
 ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / "projects/auto_real2sim/02_safe_auto_capture"))
-from capture_core.coordinate_chain import deproject_depth_m_to_cam_cv, transform_points_3d
-from cameras.base import CameraIntrinsics
 from grasp_pose_estimator import build_topdown_tool0_pose, tool0_to_link6
 from offline_location import locate, TimingPolicy
 from robot_core import RobotPlatform, CameraFrame
 from location_fixture import fixture, POLICY
+
+
+def _deproject_depth_m_to_cam_cv(depth_m: np.ndarray, intr: dict) -> np.ndarray:
+    vs, us = np.nonzero(np.isfinite(depth_m) & (depth_m > 0.0))
+    zs = depth_m[vs, us].astype(np.float64)
+    xs = (us.astype(np.float64) - float(intr["cx"])) * zs / float(intr["fx"])
+    ys = (vs.astype(np.float64) - float(intr["cy"])) * zs / float(intr["fy"])
+    return np.column_stack([xs, ys, zs])
+
+
+def _transform_points_3d(T: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    return (T[:3, :3] @ pts.T).T + T[:3, 3]
 
 
 
@@ -28,9 +37,9 @@ class LocationTests(unittest.TestCase):
         np.testing.assert_allclose(p, [.326,-.002,.06], atol=1e-7, rtol=0)
         depth = np.zeros((72,96), np.float32)
         depth[32,56] = .30
-        cloud = deproject_depth_m_to_cam_cv(depth, CameraIntrinsics(**binding["intrinsics"]), stride=1)
+        cloud = _deproject_depth_m_to_cam_cv(depth, binding["intrinsics"])
         T = np.array(frame["T_base_link6"]) @ binding["T_link6_cam_cv"]
-        np.testing.assert_allclose(transform_points_3d(T, cloud)[0], p, atol=1e-7, rtol=0)
+        np.testing.assert_allclose(_transform_points_3d(T, cloud)[0], p, atol=1e-7, rtol=0)
         np.testing.assert_allclose(np.linalg.inv(T) @ [*p,1], [.012,-.006,.30,1], atol=1e-7)
         # An inverted but otherwise valid SE(3) cannot be identified from shape alone.
         bad = copy.deepcopy(binding)

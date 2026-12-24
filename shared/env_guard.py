@@ -33,7 +33,6 @@ GRASP_ROOT = PROJECTS_DIR / "grasp"
 GRASP_DATA_DIR = GRASP_ROOT / "01_data_collection"
 GRASP_TRAIN_DIR = GRASP_ROOT / "02_model_training"
 GRASP_DEPLOY_DIR = GRASP_ROOT / "03_inference_deploy"
-AUTO_REAL2SIM_ROOT = PROJECTS_DIR / "auto_real2sim"
 
 TUTORIALS_DIR = ROBOTIC_ROOT / "tutorials"
 VENDOR_SDK_DIR = TUTORIALS_DIR / "vendor_sdk"

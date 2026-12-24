@@ -56,7 +56,7 @@ def _patch_mock_pick_admitted():
     )
 
 
-def _mock_verified_grasp_outcome(step: str, gst: GripperState | None) -> StepOutcome:
+def _mock_verified_grasp_outcome(step: str, gst: GripperState | None, *, tactile_proof=None) -> StepOutcome:
     """仅测试内使用：对 connected+HOLDING 模拟已有夹稳证明，其余状态委托真实判定。"""
     if gst is not None and bool(getattr(gst, "connected", False)):
         st_name = str(getattr(gst, "force_ctrl_state", "UNKNOWN") or "UNKNOWN").upper()
@@ -69,7 +69,7 @@ def _mock_verified_grasp_outcome(step: str, gst: GripperState | None) -> StepOut
                 error_code="none",
                 gripper_state=gst,
             )
-    return evaluate_grasp_outcome(step, gst)
+    return evaluate_grasp_outcome(step, gst, tactile_proof=tactile_proof)
 
 
 def _patch_mock_verified_grasp():
@@ -269,8 +269,9 @@ class TestV6FailurePropagation(unittest.TestCase):
         for fault_name, move_res, g_st, r_st, exp_m, exp_g, exp_r in cases:
             with self.subTest(fault=fault_name):
                 bot = RobotPlatform.from_profile("mock_robot_dev.yaml")
-                # 预置高空观察位角度，跳过 locate_lift_scan 与 refine
+                # 预置高空观察位角度，跳过 locate_lift_scan 与 refine；注入稳态接触力供抬升留存复核
                 bot.arm._q_deg = list(v6.OBS_JOINTS_DEG)
+                bot.tactile.set_synthetic_contact(320.0, active_taxels=12)
                 bot.arm.move_joints_result = Mock(side_effect=list(move_res))
                 bot.gripper.start_adaptive_grasp = Mock(return_value=g_st)
                 bot.gripper.release = Mock(return_value=r_st)
@@ -296,21 +297,30 @@ class TestV6FailurePropagation(unittest.TestCase):
         q_ok = [0.0, -45.0, -45.0, 0.0, -45.0, 0.0]
         bot = RobotPlatform.from_profile("mock_robot_dev.yaml")
         bot.arm._q_deg = list(v6.OBS_JOINTS_DEG)
+        # 注入真实独立压触力（模拟 EXP-007 压触 V3 稳态，甚至 140 mN 软物也能通过真实夹稳证明！）
+        bot.tactile.set_synthetic_contact(140.0, active_taxels=10)
         bot.arm.move_joints_result = Mock(side_effect=lambda *a, **kw: _ok_move_result())
         bot.gripper.start_adaptive_grasp = Mock(
-            return_value=GripperState(connected=True, position=320.0, force_ctrl_state="HOLDING", force_mn=350.0, timestamp=time.perf_counter())
+            return_value=GripperState(
+                connected=True,
+                position=320.0,
+                force_ctrl_state="HOLDING",
+                force_mn=140.0,
+                target_force_mn=140.0,
+                timestamp=time.perf_counter(),
+            )
         )
-        bot.gripper.release = Mock(
-            return_value=GripperState(connected=True, position=900.0, force_ctrl_state="IDLE", timestamp=time.perf_counter())
-        )
+        def _release_and_clear(*_a, **_kw):
+            bot.tactile.set_synthetic_contact(0.0, active_taxels=0)
+            return GripperState(connected=True, position=900.0, force_ctrl_state="IDLE", timestamp=time.perf_counter())
+
+        bot.gripper.release = Mock(side_effect=_release_and_clear)
         bot.arm.disconnect = Mock(wraps=bot.arm.disconnect)
 
         out, _, _ = _run_v6_session(
             ["refine off", "pick block 1", "quit"],
             bot=bot,
             extra_patches=[
-                _patch_mock_pick_admitted(),
-                _patch_mock_verified_grasp(),
                 patch.object(v6, "solve_hover_ik", return_value=(True, q_ok, "OK")),
             ],
         )
@@ -318,6 +328,7 @@ class TestV6FailurePropagation(unittest.TestCase):
         self.assertEqual(bot.arm.move_joints_result.call_count, 7)
         self.assertEqual(bot.gripper.start_adaptive_grasp.call_count, 1)
         self.assertEqual(bot.gripper.release.call_count, 1)
+        self.assertIn("✓ [抬升留存复核]", out)
         self.assertIn("✓ [block#1] 全流程抓放完成！", out)
         self.assertIn("✓ 已安全停泊并退出。", out)
         bot.arm.disconnect.assert_called_once_with(park_first=True)
@@ -495,6 +506,8 @@ class TestV6FailurePropagation(unittest.TestCase):
         for raw_cmd, expected_task in cases:
             with self.subTest(cmd=raw_cmd):
                 bot = RobotPlatform.from_profile("mock_robot_dev.yaml")
+                # 当独立压触通道缺失/离线时，非 dry_run pick 及其全部别名必须在零设备运动前拒绝 (grip_unverified)
+                bot.tactile.connect = Mock(return_value=(False, "offline"))
                 bot.check_readiness = Mock(wraps=bot.check_readiness)
                 bot.arm.get_state = Mock(wraps=bot.arm.get_state)
                 bot.arm.move_joints_result = Mock(wraps=bot.arm.move_joints_result)
@@ -588,8 +601,9 @@ class TestV6FailurePropagation(unittest.TestCase):
                 self.assertIn("grip_unverified", out)
 
     def test_10_rejected_pick_keeps_estop_reachable_and_dry_run_pick_simulated(self) -> None:
-        # 1) 拒绝后急停与退出仍保持可达，且不触发运动或停泊
+        # 1) 当独立压触离线导致拒绝后，急停与退出仍保持可达，且不触发运动或停泊
         bot_live = RobotPlatform.from_profile("mock_robot_dev.yaml")
+        bot_live.tactile.connect = Mock(return_value=(False, "offline"))
         bot_live.arm.estop = Mock(wraps=bot_live.arm.estop)
         bot_live.arm.move_joints_result = Mock(wraps=bot_live.arm.move_joints_result)
         bot_live.arm.disconnect = Mock(wraps=bot_live.arm.disconnect)
@@ -702,6 +716,146 @@ class TestV6FailurePropagation(unittest.TestCase):
         self.assertNotIn("全流程抓放完成", out_pk)
         self.assertIn("grip_unverified", out_pk)
 
+    def test_12_tactile_v3_hold_proof_auto_close_no_lock_post_lift_drop_and_gpu_live_infer(self) -> None:
+        q_ok = [0.0, -45.0, -45.0, 0.0, -45.0, 0.0]
+
+        # 1) auto_close + 独立新鲜压触 (140mN 软物) -> 成功且不锁运动，后续 lift 正常执行
+        bot_ok = RobotPlatform.from_profile("mock_robot_dev.yaml")
+        bot_ok.arm._q_deg = list(v6.OBS_JOINTS_DEG)
+        bot_ok.tactile.set_synthetic_contact(140.0, active_taxels=10)
+        bot_ok.arm.move_joints_result = Mock(side_effect=lambda *a, **kw: _ok_move_result())
+        bot_ok.gripper.start_adaptive_grasp = Mock(
+            return_value=GripperState(
+                connected=True,
+                position=350.0,
+                force_ctrl_state="HOLDING",
+                force_mn=140.0,
+                target_force_mn=140.0,
+            )
+        )
+        out_ok, _, _ = _run_v6_session(
+            ["auto_close", "lift", "quit"],
+            bot=bot_ok,
+            extra_patches=[patch.object(v6, "solve_hover_ik", return_value=(True, q_ok, "OK"))],
+        )
+        self.assertIn("✓ [底层 L1 adaptive_grasp]", out_ok)
+        self.assertNotIn("运动已锁定", out_ok)
+        self.assertEqual(bot_ok.arm.move_joints_result.call_count, 1)
+
+        # 2) pick 起吊瞬间滑脱 (lift 后独立压触归零) -> post_lift_retention 拦截，绝不继续搬运
+        bot_drop = RobotPlatform.from_profile("mock_robot_dev.yaml")
+        bot_drop.arm._q_deg = list(v6.OBS_JOINTS_DEG)
+        bot_drop.tactile.set_synthetic_contact(260.0, active_taxels=10)
+
+        def _move_with_drop(*args, **kwargs):
+            if bot_drop.arm.move_joints_result.call_count == 3:
+                # 第 3 次运动即 lift：模拟起吊瞬间物体滑脱
+                bot_drop.tactile.set_synthetic_contact(0.0, active_taxels=0)
+            return _ok_move_result()
+
+        bot_drop.arm.move_joints_result = Mock(side_effect=_move_with_drop)
+        bot_drop.gripper.start_adaptive_grasp = Mock(
+            return_value=GripperState(
+                connected=True,
+                position=320.0,
+                force_ctrl_state="HOLDING",
+                force_mn=260.0,
+                target_force_mn=260.0,
+            )
+        )
+        bot_drop.gripper.release = Mock(wraps=bot_drop.gripper.release)
+        out_drop, _, _ = _run_v6_session(
+            ["refine off", "pick block 1", "help", "list", "quit"],
+            bot=bot_drop,
+            extra_patches=[patch.object(v6, "solve_hover_ik", return_value=(True, q_ok, "OK"))],
+        )
+        self.assertEqual(bot_drop.arm.move_joints_result.call_count, 3)
+        bot_drop.gripper.release.assert_not_called()
+        self.assertIn("post_lift_retention", out_drop)
+        # 即使锁运动后，只读指令 help / list 也不被“运动已锁定”误拦
+        self.assertNotIn("[help] 运动已锁定", out_drop)
+        self.assertNotIn("[list] 运动已锁定", out_drop)
+
+        # 3) GPU (DirectML) 模式下运动期间不调用 set_infer_paused(True)
+        bot_gpu = RobotPlatform.from_profile("mock_robot_dev.yaml")
+        bot_gpu.arm._q_deg = list(v6.OBS_JOINTS_DEG)
+        bot_gpu.arm.move_joints_result = Mock(side_effect=lambda *a, **kw: _ok_move_result())
+        out_gpu, hub_gpu, _ = _run_v6_session(
+            ["scan", "quit"],
+            bot=bot_gpu,
+            extra_patches=[],
+        )
+        # Mock hub 的 is_gpu_accelerated 默认为 truthy，运动期间不会暂停 ONNX
+        hub_gpu.set_infer_paused.assert_not_called()
+        self.assertIn("✓ 已回高空观察位", out_gpu)
+
+        # 4) 运动锁止后，普通指令仍被拦截，但人工输入 back 可张爪平滑退回安全位并解除锁止，后续正常执行且退出可停泊
+        bot_bk = RobotPlatform.from_profile("mock_robot_dev.yaml")
+        bot_bk.arm._q_deg = list(v6.OBS_JOINTS_DEG)
+        bot_bk.gripper.start_adaptive_grasp = Mock(
+            return_value=GripperState(connected=True, position=400.0, force_ctrl_state="SAFETY_STOP", force_ctrl_msg="超时")
+        )
+        bot_bk.gripper.release = Mock(
+            return_value=GripperState(connected=True, position=950.0, force_ctrl_state="IDLE", timestamp=time.perf_counter())
+        )
+        bot_bk.arm.move_joints_result = Mock(side_effect=lambda *a, **kw: _ok_move_result())
+        bot_bk.arm.disconnect = Mock(wraps=bot_bk.arm.disconnect)
+        out_bk, _, _ = _run_v6_session(
+            ["auto_close", "lift", "back", "scan", "quit"],
+            bot=bot_bk,
+            extra_patches=[],
+        )
+        self.assertIn("[lift] 运动已锁定", out_bk)
+        self.assertIn("✓ 已张爪并平滑退回高空安全观察位，运动锁已解除！", out_bk)
+        self.assertIn("✓ 已回高空观察位", out_bk)
+        # back 释放 1 次，移动 2 次（back 回观察位 + scan）
+        bot_bk.gripper.release.assert_called_once()
+        self.assertEqual(bot_bk.arm.move_joints_result.call_count, 2)
+        bot_bk.arm.disconnect.assert_called_once_with(park_first=True)
+
+
+        # 5) 多帧中值防抖：抬升后单帧瞬时跌落至 37 mN（其余帧 ~238 mN）绝不误判为滑脱
+        from v6_task_runner import verify_tactile_hold_proof
+        from robot_core.types import TactileFrame
+        import numpy as np
+
+        bot_glitch = RobotPlatform.from_profile("mock_robot_dev.yaml")
+        bot_glitch.connect(connect_cameras=False, connect_tactile=True)
+        t0_p = time.perf_counter()
+        seq_mn = [240.0, 37.0, 238.0, 242.0, 235.0]
+        idx_box = [0]
+
+        def _glitch_frame() -> TactileFrame:
+            val = seq_mn[min(idx_box[0], len(seq_mn) - 1)]
+            idx_box[0] += 1
+            left = np.zeros(60, dtype=np.float32)
+            right = np.zeros(60, dtype=np.float32)
+            left[0] = val * 0.5
+            right[0] = val * 0.5
+            return TactileFrame(
+                connected_left=True,
+                connected_right=True,
+                left_mn=left,
+                right_mn=right,
+                fps=50.0,
+                timestamp=time.perf_counter(),
+                source="mock",
+            )
+
+        bot_glitch.tactile.get_frame = _glitch_frame
+        proof_ok = verify_tactile_hold_proof(
+            bot_glitch,
+            task_started_perf=t0_p,
+            gst=GripperState(connected=True, position=650.0, force_ctrl_state="HOLDING", target_force_mn=320.0),
+            min_hold_floor_mn=25.0,
+            min_hold_ceil_mn=55.0,
+            target_force_ratio=0.18,
+            sample_count=5,
+            sample_interval_s=0.0,
+        )
+        self.assertTrue(proof_ok.verified, proof_ok)
+        self.assertGreaterEqual(proof_ok.total_force_mn, 230.0)
+
 
 class TestCommandInterruption(unittest.TestCase):
     def setUp(self):
@@ -801,8 +955,9 @@ class TestCommandInterruption(unittest.TestCase):
 
     def test_release_exception_once_no_retract_or_queued_scan(self):
         b = self.bot
+        b.tactile.set_synthetic_contact(320.0, active_taxels=12)
         b.gripper.start_adaptive_grasp = Mock(return_value=GripperState(
-            connected=True, force_ctrl_state="HOLDING"))
+            connected=True, position=320.0, force_ctrl_state="HOLDING", force_mn=320.0, target_force_mn=300.0))
         # Simulated sleeps may finish within a single Windows monotonic tick.
         clock = Mock(wraps=time)
         start = time.monotonic() - 2.0

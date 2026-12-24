@@ -37,6 +37,7 @@ Antigravity 主开发，Codex 负责架构和独立复核。以交接板指定�
 - 数据集（`raw/`、`processed/`）、权重（`checkpoints/`、`models/`、`*.pt`、`*.onnx`）、运行日志（`runtime_logs/`）、原厂 SDK（`tutorials/vendor_sdk/`）和本机远程密钥（`remote_train/configs/*.local.yaml`）**严禁提交进 Git**。
 - 新建或修改 `.bat` 批处理脚本必须使用 **GBK (CP936) 编码 + CRLF (`\r\n`)**。
 - **文档同步铁律**：每次更改代码、接口、目录或配置后，必须同步更新对应的说明文件（如 `AGENTS.md`、`docs/WORKSPACE_MAP.md`、模块 `README.md` / `INTERFACES.md`、`PROJECT_LOG.md` 及 `docs/experiment_log.md`），确保文档与实际代码始终一致。
+- **新项目复用优先原则**：开启任何新项目（如 6D 位姿估计、点云抓取、ACT/VLA 等）前，必须先查阅 `packages/robot_core/README.md` 与 `projects/grasp/03_inference_deploy/V6_CAPABILITY_AND_REUSE_GUIDE.md`，与用户一起盘点已有底座和封板接口，优先以插件或库调用方式复用现有能力，严禁直接改坏已封板的 V6 代码或从 0 重复造轮子。
 
 ## 4. 远程 RTX 5070 (`ZZZ-RTX5070`) 联机训练规范（任何 AI 对话通用）
 

@@ -1,12 +1,14 @@
 """
-v6_task_runner.py — V6 控制台应用层任务记录与动作结果证据判定辅助模块（P0-03D）
+v6_task_runner.py — V6 控制台应用层任务记录与动作结果证据判定辅助模块（P0-03D / EXP-007 压触 V3 夹稳实证）
 
 职责：
-  - 复用已签收的 robot_core ActionResult / GripperState 契约，不修改核心公共接口；
+  - 复用已签收的 robot_core ActionResult / GripperState / TactileFrame 契约，不修改核心公共接口；
   - 区分单次动作成功与整次任务/实验成功，记录失败步骤、action_id、原因码、耗时与最后可信反馈；
-  - 严格执行抓放证据判据：当前缺少独立、当前任务且新鲜的夹稳传感实证，
-    非 dry_run 自动抓放须在设备调用/定位/规划/运动前拒绝，connected + HOLDING 须判失败并说明 grip_unverified；
-    仅 connected + IDLE 可确认释放，EMPTY / SAFETY_STOP / 未连接 / 仅提交 / 超时 / 取消 / 未知一律判失败并阻断后继依赖步骤。
+  - 严格执行抓放证据判据：
+    * 通过独立 `bot.tactile.get_frame()` 通道采集当前任务内、新鲜的压触留存实证 (`TactileHoldProof`)；
+    * 仅当夹爪 `connected + HOLDING` 且独立压触证明 3 项条件（独立通道、当前任务作用域、新鲜留存力读数）全部满足时，
+      才认定夹稳并允许继续搬运；否则一律判失败并说明 `grip_unverified`；
+    * 仅 `connected + IDLE` 可确认释放，`EMPTY` / `SAFETY_STOP` / 未连接 / 仅提交 / 超时 / 取消 / 未知一律判失败并阻断后继依赖步骤。
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ import math
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from robot_core import ActionResult, ActionStatus, ExecutionStopped, GripperState, RobotPlatform
+import numpy as np
+
+from robot_core import ActionResult, ActionStatus, ExecutionStopped, GripperState, RobotPlatform, TactileFrame
 
 
 @dataclass
@@ -28,6 +32,30 @@ class CommandProgress:
     started_at: float
     step: str = "readiness_check"
     completed: List[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class TactileHoldProof:
+    """独立、当前任务且新鲜的压触夹稳实证结果（与 GripperState 解耦）。"""
+
+    verified: bool
+    missing_criteria: Tuple[str, ...] = ()
+    total_force_mn: float = 0.0
+    left_force_mn: float = 0.0
+    right_force_mn: float = 0.0
+    min_required_mn: float = 0.0
+    frame_age_s: float = float("inf")
+    frame_timestamp: float = 0.0
+    source: str = "unknown"
+    reason: str = ""
+
+    @property
+    def summary(self) -> str:
+        return (
+            f"L={self.left_force_mn:.0f}mN R={self.right_force_mn:.0f}mN "
+            f"合计={self.total_force_mn:.0f}mN >= {self.min_required_mn:.0f}mN, "
+            f"age={self.frame_age_s*1000.0:.0f}ms"
+        )
 
 
 @dataclass(frozen=True)
@@ -174,26 +202,189 @@ def evaluate_action_result(step: str, res: Optional[ActionResult], fallback_ok: 
 
 GRIP_UNVERIFIED_ERROR_CODE = "grip_unverified"
 
-# 独立、当前任务且新鲜的夹稳传感实证必备条件（当前运行底座尚无满足全部条件的传感证明源）
+# 独立、当前任务且新鲜的夹稳传感实证必备条件
 UNSATISFIED_GRIP_PROOF_CRITERIA: Tuple[str, ...] = (
     "independent_sensor_channel",
     "current_task_scoped",
     "fresh_grasp_retention_measurement",
 )
 
+TACTILE_PROOF_MAX_AGE_S = 0.60
+TACTILE_PROOF_NOISE_FLOOR_MN = 10.0
+TACTILE_PROOF_MIN_HOLD_FLOOR_MN = 35.0
+TACTILE_PROOF_MIN_HOLD_CEIL_MN = 80.0
+TACTILE_PROOF_EMPTY_GRIP_POS = 15.0
+
+
+def _sum_tactile_frame_mn(tf: TactileFrame) -> Tuple[float, float, float]:
+    l_arr = np.maximum(0.0, np.asarray(getattr(tf, "left_mn", np.zeros(0)), dtype=np.float64).ravel())
+    r_arr = np.maximum(0.0, np.asarray(getattr(tf, "right_mn", np.zeros(0)), dtype=np.float64).ravel())
+    l_arr = l_arr[np.isfinite(l_arr) & (l_arr >= TACTILE_PROOF_NOISE_FLOOR_MN)]
+    r_arr = r_arr[np.isfinite(r_arr) & (r_arr >= TACTILE_PROOF_NOISE_FLOOR_MN)]
+    l_sum = float(np.sum(l_arr)) if l_arr.size else 0.0
+    r_sum = float(np.sum(r_arr)) if r_arr.size else 0.0
+    return l_sum, r_sum, l_sum + r_sum
+
+
+def verify_tactile_hold_proof(
+    bot: Optional[RobotPlatform],
+    *,
+    task_started_perf: float,
+    gst: Optional[GripperState] = None,
+    max_age_s: float = TACTILE_PROOF_MAX_AGE_S,
+    min_hold_floor_mn: float = TACTILE_PROOF_MIN_HOLD_FLOOR_MN,
+    min_hold_ceil_mn: float = TACTILE_PROOF_MIN_HOLD_CEIL_MN,
+    target_force_ratio: float = 0.25,
+    sample_count: int = 5,
+    sample_interval_s: float = 0.025,
+    now_perf: Optional[float] = None,
+) -> TactileHoldProof:
+    """
+    通过独立压触通道 `bot.tactile.get_frame()` 多帧采样中值防抖，校验三项夹稳实证：
+      1. independent_sensor_channel : 独立压触传感器在线（非 disconnected）且可读出有效帧；
+      2. current_task_scoped        : 帧时间戳晚于本次抓取起点 `task_started_perf`，排除旧任务陈旧读数；
+      3. fresh_grasp_retention_measurement : 连续多帧（默认 5 帧 ~100ms）取中值消除单帧跳变，
+         且双指净留存力满足 V3 最小充分力底线（兼容软物 140 mN 稳抓，同时可靠拦截空抓 0 mN 或合爪顶死）。
+    """
+    if bot is None or bot.tactile is None:
+        return TactileHoldProof(
+            verified=False,
+            missing_criteria=UNSATISFIED_GRIP_PROOF_CRITERIA,
+            reason="未装配独立压触传感器适配器",
+        )
+
+    n_tries = max(1, int(sample_count)) if now_perf is None else 1
+    valid_samples: List[Tuple[float, float, float, float, float, str]] = []  # (l, r, tot, age, ts, src)
+    last_err = ""
+    any_online = False
+
+    for i in range(n_tries):
+        if i > 0 and sample_interval_s > 0.0:
+            time.sleep(float(sample_interval_s))
+        try:
+            tactile_online = bool(bot.tactile.is_connected)
+            tf: Optional[TactileFrame] = bot.tactile.get_frame()
+        except Exception as exc:
+            last_err = f"读取独立压触帧异常: {type(exc).__name__}: {exc}"
+            continue
+
+        if not tactile_online or tf is None or not bool(getattr(tf, "connected", False)) or str(getattr(tf, "source", "")) == "disconnected":
+            continue
+
+        any_online = True
+        now = float(time.perf_counter() if now_perf is None else now_perf)
+        ts = float(getattr(tf, "timestamp", 0.0) or 0.0)
+        age_s = (now - ts) if (math.isfinite(ts) and ts > 0.0) else float("inf")
+        l_s, r_s, tot_s = _sum_tactile_frame_mn(tf)
+        valid_samples.append((l_s, r_s, tot_s, age_s, ts, str(getattr(tf, "source", "unknown"))))
+
+    if not any_online or not valid_samples:
+        return TactileHoldProof(
+            verified=False,
+            missing_criteria=UNSATISFIED_GRIP_PROOF_CRITERIA,
+            source="disconnected",
+            reason=last_err or "独立压触通道离线或未连接",
+        )
+
+    # 多帧中值抗单帧跳变
+    l_sum = float(np.median([s[0] for s in valid_samples]))
+    r_sum = float(np.median([s[1] for s in valid_samples]))
+    tot_sum = float(np.median([s[2] for s in valid_samples]))
+    age_s = float(np.median([s[3] for s in valid_samples]))
+    ts = float(max(s[4] for s in valid_samples))
+    src = valid_samples[-1][5]
+
+    missing: List[str] = []
+    if not (math.isfinite(ts) and ts > 0.0 and ts >= float(task_started_perf) - 0.005):
+        missing.append("current_task_scoped")
+
+    target_f = float(getattr(gst, "target_force_mn", 0.0) or 0.0) if gst is not None else 0.0
+    if target_f > 0.0:
+        min_req = max(float(min_hold_floor_mn), min(float(min_hold_ceil_mn), target_f * float(target_force_ratio)))
+    else:
+        min_req = float(min_hold_floor_mn)
+
+    grip_pos = float(getattr(gst, "position", 1000.0)) if gst is not None else 1000.0
+    fresh_ok = (0.0 <= age_s <= float(max_age_s))
+    force_ok = (tot_sum >= min_req) and (grip_pos > TACTILE_PROOF_EMPTY_GRIP_POS)
+    if not (fresh_ok and force_ok):
+        missing.append("fresh_grasp_retention_measurement")
+
+    if missing:
+        detail_parts = []
+        if not fresh_ok:
+            detail_parts.append(f"帧过期(age={age_s:.2f}s > {max_age_s:.2f}s)")
+        if tot_sum < min_req:
+            detail_parts.append(f"中值留存力不足({tot_sum:.0f}mN < {min_req:.0f}mN, n={len(valid_samples)})")
+        if grip_pos <= TACTILE_PROOF_EMPTY_GRIP_POS:
+            detail_parts.append(f"夹爪已闭合至空抓底限({grip_pos:.0f}u)")
+        return TactileHoldProof(
+            verified=False,
+            missing_criteria=tuple(missing),
+            total_force_mn=tot_sum,
+            left_force_mn=l_sum,
+            right_force_mn=r_sum,
+            min_required_mn=min_req,
+            frame_age_s=age_s,
+            frame_timestamp=ts,
+            source=src,
+            reason="; ".join(detail_parts) or "未满足独立压触夹稳条件",
+        )
+
+    return TactileHoldProof(
+        verified=True,
+        missing_criteria=(),
+        total_force_mn=tot_sum,
+        left_force_mn=l_sum,
+        right_force_mn=r_sum,
+        min_required_mn=min_req,
+        frame_age_s=age_s,
+        frame_timestamp=ts,
+        source=src,
+        reason="独立压触多帧中值夹稳实证通过",
+    )
+
 
 def evaluate_pick_admission(
     step: str = "grip_verification_admission",
     *,
     task_name: str = "",
+    bot: Optional[RobotPlatform] = None,
+    max_age_s: float = TACTILE_PROOF_MAX_AGE_S,
 ) -> StepOutcome:
     """
     非 dry_run 自动抓放（pick/grasp/抓/抓取）执行前准入判定：
-      - 068 反例 9 条 NOT_SECURE 中 8 条回放进入 HOLDING，当前缺少独立、当前任务且新鲜的夹稳传感证明；
-      - 必须在任何设备调用、定位、规划、运动之前拒绝，并返回结构化 StepOutcome（无生产旁路）。
+      - 校验独立压触传感器通道 (`bot.tactile`) 已在线且产出新鲜帧（最多重试 3 次防单帧抖动）；
+      - 若未传入 `bot` 或独立压触通道离线/过期，必须在任何设备调用、定位、规划、运动之前拒绝（`grip_unverified`）。
     """
-    missing = ", ".join(UNSATISFIED_GRIP_PROOF_CRITERIA)
     prefix = f"[{task_name}] " if task_name else ""
+    if bot is not None and bot.tactile is not None:
+        for attempt in range(3):
+            if attempt > 0:
+                time.sleep(0.02)
+            try:
+                if bool(bot.tactile.is_connected):
+                    tf = bot.tactile.get_frame()
+                    now = time.perf_counter()
+                    ts = float(getattr(tf, "timestamp", 0.0) or 0.0) if tf is not None else 0.0
+                    age_s = (now - ts) if (math.isfinite(ts) and ts > 0.0) else float("inf")
+                    if (
+                        tf is not None
+                        and bool(getattr(tf, "connected", False))
+                        and str(getattr(tf, "source", "")) != "disconnected"
+                        and 0.0 <= age_s <= float(max_age_s)
+                    ):
+                        return StepOutcome(
+                            ok=True,
+                            step=step,
+                            reason=f"independent_tactile_channel_ready (source={tf.source}, age={age_s*1000.0:.0f}ms)",
+                            action_status="succeeded",
+                            error_code="none",
+                        )
+            except Exception:
+                pass
+
+    missing = ", ".join(UNSATISFIED_GRIP_PROOF_CRITERIA)
     return StepOutcome(
         ok=False,
         step=step,
@@ -206,11 +397,16 @@ def evaluate_pick_admission(
     )
 
 
-def evaluate_grasp_outcome(step: str, gst: Optional[GripperState]) -> StepOutcome:
+def evaluate_grasp_outcome(
+    step: str,
+    gst: Optional[GripperState],
+    *,
+    tactile_proof: Optional[TactileHoldProof] = None,
+) -> StepOutcome:
     """
     自适应抓取完成判据：
-      - 当前缺少独立、当前任务且新鲜的夹稳传感证明，`connected=True` + `HOLDING`
-        不足以证明已夹稳，必须判失败并说明 `grip_unverified`；
+      - 仅当夹爪 `connected=True` + `HOLDING` 且提供通过校验的独立压触夹稳证明 `tactile_proof.verified=True` 时判成功；
+      - 若仅上报 `HOLDING` 但无独立压触证明或证明未通过，必须判失败并说明 `grip_unverified`；
       - 未返回状态、`EMPTY`、`SAFETY_STOP`、`IDLE`、进行中或断联一律保留原失败判据。
     """
     if gst is None:
@@ -219,14 +415,26 @@ def evaluate_grasp_outcome(step: str, gst: Optional[GripperState]) -> StepOutcom
     connected = bool(getattr(gst, "connected", False))
     msg = str(getattr(gst, "force_ctrl_msg", "") or "")
     if connected and st_name == "HOLDING":
+        if tactile_proof is not None and tactile_proof.verified:
+            detail = f" | {msg}" if msg else ""
+            return StepOutcome(
+                ok=True,
+                step=step,
+                reason=f"HOLDING + 独立压触实证 ({tactile_proof.summary}){detail}",
+                action_status="succeeded",
+                error_code="none",
+                gripper_state=gst,
+            )
         detail = f": {msg}" if msg else ""
-        missing = ", ".join(UNSATISFIED_GRIP_PROOF_CRITERIA)
+        missing_list = tactile_proof.missing_criteria if (tactile_proof is not None and tactile_proof.missing_criteria) else UNSATISFIED_GRIP_PROOF_CRITERIA
+        missing = ", ".join(missing_list)
+        proof_note = f" [{tactile_proof.reason}]" if (tactile_proof is not None and tactile_proof.reason) else ""
         return StepOutcome(
             ok=False,
             step=step,
             reason=(
-                f"{GRIP_UNVERIFIED_ERROR_CODE}: 夹爪上报 HOLDING，但当前无独立、当前任务且新鲜的"
-                f"夹稳传感证明（缺失: {missing}），禁止认定夹稳或继续搬运{detail}"
+                f"{GRIP_UNVERIFIED_ERROR_CODE}: 夹爪上报 HOLDING，但未通过独立、当前任务且新鲜的"
+                f"夹稳传感证明（缺失: {missing}）{proof_note}，禁止认定夹稳或继续搬运{detail}"
             ),
             action_status="failed",
             error_code=GRIP_UNVERIFIED_ERROR_CODE,

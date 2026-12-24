@@ -36,7 +36,7 @@ vision_model:
 grasp_geometry:
   mask_erode_px: 2                         # 腐蚀 2 像素消除 D405 双目边缘深度飞点
   table_margin_m: 0.004                    # 剔除距桌面 4 mm 以内的点，只保留物体本体点云
-  grasp_depth_from_top_m: 0.014            # 夹爪中心下探到物体顶面下方 14 mm 处夹紧
+  grasp_depth_from_top_m: 0.022            # 夹爪中心下探到物体顶面下方 22 mm 处，确保物体稳压指腹压触有效区
   min_grasp_center_z_m: 0.015              # 与 safety_limits.yaml grasp_center_z_min_m 强一致
   hover_look_again_height_m: 0.14          # 两段式精瞄悬停高度（距物体顶面 14 cm）
   pre_grasp_clearance_m: 0.07              # 沿接近轴退避的预抓取距离（7 cm）
